@@ -243,7 +243,9 @@ jobs:
     steps:
       - uses: actions/checkout@v2
       - name: config
-        run: ./config --strict-warnings enable-asan enable-ubsan -march=native && perl configdata.pm --dump
+        # SSSE3 and AES-NI are what SM4-NI needs; -march=native would make
+        # the code depend on the CPU of the runner.
+        run: ./config --strict-warnings enable-asan enable-ubsan -mssse3 -maes && perl configdata.pm --dump
       - name: make
         run: make -s -j4
       - name: make test
