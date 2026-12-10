@@ -17,35 +17,44 @@ jobs:
         zoo: [
           {
             cc: gcc-9,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04
           }, {
             cc: gcc-10,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04
           }, {
             cc: gcc-11,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04
           }, {
             cc: gcc-12,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04
           }, {
             cc: clang-11,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04,
+            container: ubuntu:22.04
           }, {
             cc: clang-12,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04,
+            container: ubuntu:22.04
           }, {
             cc: clang-13,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04,
+            container: ubuntu:22.04
           }, {
             cc: clang-14,
-            distro: ubuntu-22.04
+            distro: ubuntu-24.04
           }
         ]
     # We set per-compiler now to allow testing with both older and newer sets
     # Often, the full range of oldest->newest compilers we want aren't available
     # in a single version of Ubuntu.
     runs-on: ${{ matrix.zoo.distro }}
+    # Ubuntu 24.04 has no clang 11 to 13, and GitHub retires the ubuntu-22.04
+    # runner image, so those compilers run in an Ubuntu 22.04 container.
+    container: ${{ matrix.zoo.container }}
     steps:
+    - name: install container packages
+      if: matrix.zoo.container
+      run: apt-get update && apt-get -yq install sudo make perl
     - name: install packages
       run: |
         sudo apt-get update
