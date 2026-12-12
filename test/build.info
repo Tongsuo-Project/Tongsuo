@@ -306,6 +306,11 @@ INCLUDE_MAIN___test_libtestutil_OLB = /INCLUDE=MAIN
   INCLUDE[bio_memleak_test]=../include
   DEPEND[bio_memleak_test]=../libcrypto libtestutil.a
 
+  PROGRAMS_NO_INST=bio_linebuffer_test
+  SOURCE[bio_linebuffer_test]=bio_linebuffer_test.c
+  INCLUDE[bio_linebuffer_test]=../include
+  DEPEND[bio_linebuffer_test]=../libcrypto libtestutil.a
+
   SOURCE[bioprinttest]=bioprinttest.c
   INCLUDE[bioprinttest]=../include
   DEPEND[bioprinttest]=../libcrypto libtestutil.a
