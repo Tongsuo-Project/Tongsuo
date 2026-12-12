@@ -27,7 +27,7 @@ my $smcont   = srctop_file("test", "smcont.txt");
 my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
     = disabled qw/des dh dsa ec ec2m rc2 zlib/;
 
-plan tests => 8;
+plan tests => 9;
 
 my @smime_pkcs7_tests = (
 
@@ -512,6 +512,24 @@ subtest "CMS <=> CMS consistency tests, modified key parameters\n" => sub {
 	  }
       }
     }
+};
+
+# Regression test for CVE-2025-9230: the key length byte of a key unwrapped
+# from a PasswordRecipientInfo must fit in the unwrapped data.
+subtest "PWRI unwrapped key length check" => sub {
+    plan tests => 1;
+
+    with({ exit_checker => sub { return shift == 4; } }, sub {
+        ok(run(app([
+            "openssl", "cms",
+            "-decrypt",
+            "-inform", "DER",
+            "-in",
+            srctop_file('test', 'cms-msg', 'pwri-bad-keylen.der'),
+            "-out", "pwri-out.txt",
+            "-pwri_password", "secret"])),
+        "key length larger than the unwrapped key is rejected");
+    });
 };
 
 # Returns the number of matches of a Content Type Attribute in a binary file.
