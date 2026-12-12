@@ -54,10 +54,24 @@ int ASN1_mbstring_ncopy(ASN1_STRING **out, const unsigned char *in, int len,
     int nchar;
     char strbuf[32];
     int (*cpyfunc) (unsigned long, void *) = NULL;
-    if (len == -1)
-        len = strlen((const char *)in);
+    if (len == -1) {
+        size_t len_s = strlen((const char *)in);
+
+        if (len_s >= INT_MAX) {
+            ASN1err(ASN1_F_ASN1_MBSTRING_NCOPY, ASN1_R_STRING_TOO_LONG);
+            return -1;
+        }
+        len = (int)len_s;
+    }
     if (!mask)
         mask = DIRSTRING_TYPE;
+    if (len < 0) {
+        ASN1err(ASN1_F_ASN1_MBSTRING_NCOPY, ERR_R_PASSED_INVALID_ARGUMENT);
+        return -1;
+    } else if (len >= INT_MAX) {
+        ASN1err(ASN1_F_ASN1_MBSTRING_NCOPY, ASN1_R_STRING_TOO_LONG);
+        return -1;
+    }
 
     /* First do a string check and work out the number of characters */
     switch (inform) {
@@ -291,7 +305,7 @@ static int out_utf8(unsigned long value, void *arg)
     if (len <= 0)
         return -1;
     outlen = arg;
-    if (*outlen > INT_MAX - len)
+    if (*outlen >= INT_MAX - len)
         return OUT_UTF8_TOO_LONG;
     *outlen += len;
     return 1;
