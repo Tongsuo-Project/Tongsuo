@@ -103,6 +103,17 @@ static int ecdsa_sign_setup(EC_KEY *eckey, BN_CTX *ctx_in,
             }
         } while (BN_is_zero(k));
 
+        /*
+         * Pin the nonce to the width of the group order, so that its top
+         * no longer depends on its value: ec_scalar_mul_ladder() copies
+         * |k| with BN_copy(), which moves k->top words.  The value of the
+         * nonce is unchanged; only its representation is pinned.
+         */
+        if (!bn_set_top_fixed(k, bn_get_top(order))) {
+            ECerr(EC_F_ECDSA_SIGN_SETUP, ERR_R_BN_LIB);
+            goto err;
+        }
+
         /* compute r the x-coordinate of generator * k */
         if (!EC_POINT_mul(group, tmp_point, k, NULL, NULL, ctx)) {
             ECerr(EC_F_ECDSA_SIGN_SETUP, ERR_R_EC_LIB);
