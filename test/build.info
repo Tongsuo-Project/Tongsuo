@@ -374,6 +374,11 @@ INCLUDE_MAIN___test_libtestutil_OLB = /INCLUDE=MAIN
   INCLUDE[pemtest]=../include
   DEPEND[pemtest]=../libcrypto libtestutil.a
 
+  PROGRAMS_NO_INST=pkcs7_pkcs12_test
+  SOURCE[pkcs7_pkcs12_test]=pkcs7_pkcs12_test.c
+  INCLUDE[pkcs7_pkcs12_test]=../include
+  DEPEND[pkcs7_pkcs12_test]=../libcrypto libtestutil.a
+
   SOURCE[ssl_cert_table_internal_test]=ssl_cert_table_internal_test.c
   INCLUDE[ssl_cert_table_internal_test]=.. ../include
   DEPEND[ssl_cert_table_internal_test]=../libcrypto libtestutil.a
