@@ -17,6 +17,7 @@
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/rand.h>
+#include "internal/nelem.h"
 #include "testutil.h"
 
 #ifndef OPENSSL_NO_SM2
@@ -363,6 +364,143 @@ static int sm2_sig_test(void)
     return testresult;
 }
 
+/*
+ * Known answers for SM2 signing on the SM2 curve, with the nonce supplied
+ * through the fake RAND method and the digest |e| passed directly to
+ * sm2_sign().  They pin the values that sm2_sig_gen() computes with the
+ * fixed-width nonce and the Montgomery arithmetic, for a private key and
+ * a nonce a word shorter than the group order, both outcomes of the
+ * modular subtraction k - r * dA, and a first nonce for which r + k == n,
+ * which must be replaced by the next one.  The expected values were
+ * computed with a separate implementation of the GB/T 32918.2 signing
+ * steps, checked against the example of sm2_sig_test().
+ */
+static const struct {
+    const char *priv;
+    const char *e;
+    const char *rejected_k;     /* nonce drawn first, with r + k == n */
+    const char *k;              /* nonce of the signature */
+    const char *r;
+    const char *s;
+} sm2_sign_kats[] = {
+    /* full-width dA and k, k - r * dA does not wrap */
+    {
+        "421391C3D1E6E8B26D4B773C2FB29581AAFEE1A47B18A2CC44817749D412264A",
+        "C4370B13A474F6B3B6AC8FF7EA00B7D97951B7EEA38EC52C93C00D993D18928C",
+        NULL,
+        "91F83AA9E69768EA8189F929FA8B3E521A22E015E6E27E3B9E066C5C7FE56C6B",
+        "72D3FA9847B450DB1A3E427E7B647559775E9B0699D166C293E5716DF306DEF7",
+        "797DA9D9612ED620C7E823CF9EFBB21F6E445C5995C17048A0B757148C5B792D"
+    },
+    /* dA < 2^192, k - r * dA does not wrap */
+    {
+        "00000000000000000011111B9A020D5554141D9413DAD60CDA350349269856DE",
+        "17E99D1D1BBD56D7AFFBDBC6C55058CFBF60FE79E9B777FB03D30B8A7AE72C86",
+        NULL,
+        "42A62027CA1E8E6C16731ABCF09F22E0C11F202C1B93C516B9468F18C146CBD6",
+        "5FA20C050120106BF314C9592757E644ECCAB9A8ED70FBBC01C2420EF032011C",
+        "9E736A4A6B8A518DCA2DC1DC802B1914D674E4DBC07E8F33E33EBD501A4F0483"
+    },
+    /* k < 2^192, k - r * dA wraps */
+    {
+        "F8AFBC646B4CBA08684517ECAA82A402C778693CCAAC534C67E709625A6EFB70",
+        "F4448882735E47B63B6E49F86C824CDBEF930222FA6E4CB71909E2FE8D964646",
+        NULL,
+        "0000000000000000B83E07F2640B9E01F5D087D8649603FF256C2D8F01BC1C6C",
+        "3BBF0031FB9A161C2E1543AEEDA97E3A0FF29F7CF55B8ECF9A53C444FC80333E",
+        "53FBE3A30314937A0FD21B191A65C108C189640FE142EFAB8F1AD6C038140000"
+    },
+    /* r + k == n for the first nonce, k - r * dA does not wrap */
+    {
+        "A10B702AA08E55A499F343BD207B67E5E37BDD2999057CB12C93DD483B4163E9",
+        "5B329981CD0C36B4A84C7AEFBA8239CB40E4D0916A312FC0F4701F0197F947E3",
+        "D2834386C0476C36F9C4E06C74CA104C6509D4EE4FE23EC299A1E63F06FEED2E",
+        "7EF6CA814901781C8655F74F4E02D9532563DC451ACA9052D0B635F624C45B7C",
+        "EAAA759C0CB2F331EA54A0C96179CD5415215E62BD85C9CF594881813BBE7B97",
+        "9E65E6440021736E9F3D7254A2828316E5E18C0B39B8F61DDA6BB71B9C8512F4"
+    },
+};
+
+/*
+ * The point multiplication also draws its blinding values from the fake
+ * RAND output, so after the rejected nonce the output repeats the nonce of
+ * the signature: every draw after the first one returns it.
+ */
+# define SM2_KAT_NONCE_COPIES 7
+
+static int sm2_sign_kat_test(int idx)
+{
+    const char *rejected_k = sm2_sign_kats[idx].rejected_k;
+    const char *k = sm2_sign_kats[idx].k;
+    char nonces[64 * (1 + SM2_KAT_NONCE_COPIES) + 1];
+    int ok = 0, i, signed_ok;
+    unsigned int sig_len = 0;
+    long e_len = 0;
+    EC_GROUP *group = NULL;
+    EC_KEY *key = NULL;
+    EC_POINT *pub = NULL;
+    BIGNUM *priv = NULL, *r = NULL, *s = NULL;
+    unsigned char *e = NULL, *sig = NULL;
+    const unsigned char *der;
+    ECDSA_SIG *esig = NULL;
+    const BIGNUM *sig_r = NULL, *sig_s = NULL;
+
+    if (!TEST_size_t_eq(strlen(k), 64)
+            || (rejected_k != NULL
+                && !TEST_size_t_eq(strlen(rejected_k), 64)))
+        return 0;
+    nonces[0] = '\0';
+    if (rejected_k != NULL)
+        strcat(nonces, rejected_k);
+    for (i = 0; i < SM2_KAT_NONCE_COPIES; i++)
+        strcat(nonces, k);
+
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(NID_sm2))
+            || !TEST_true(BN_hex2bn(&priv, sm2_sign_kats[idx].priv))
+            || !TEST_ptr(key = EC_KEY_new())
+            || !TEST_true(EC_KEY_set_group(key, group))
+            || !TEST_true(EC_KEY_set_private_key(key, priv))
+            || !TEST_ptr(pub = EC_POINT_new(group))
+            || !TEST_true(EC_POINT_mul(group, pub, priv, NULL, NULL, NULL))
+            || !TEST_true(EC_KEY_set_public_key(key, pub))
+            || !TEST_ptr(e = OPENSSL_hexstr2buf(sm2_sign_kats[idx].e, &e_len))
+            || !TEST_ptr(sig = OPENSSL_malloc(ECDSA_size(key))))
+        goto done;
+
+    if (!TEST_true(start_fake_rand(nonces)))
+        goto done;
+    signed_ok = sm2_sign(e, (int)e_len, sig, &sig_len, key);
+    restore_rand();
+    if (!TEST_int_eq(signed_ok, 1))
+        goto done;
+
+    der = sig;
+    if (!TEST_ptr(esig = d2i_ECDSA_SIG(NULL, &der, sig_len)))
+        goto done;
+    ECDSA_SIG_get0(esig, &sig_r, &sig_s);
+
+    if (!TEST_true(BN_hex2bn(&r, sm2_sign_kats[idx].r))
+            || !TEST_true(BN_hex2bn(&s, sm2_sign_kats[idx].s))
+            || !TEST_BN_eq(r, sig_r)
+            || !TEST_BN_eq(s, sig_s)
+            || !TEST_int_eq(sm2_verify(e, (int)e_len, sig, (int)sig_len, key),
+                            1))
+        goto done;
+
+    ok = 1;
+ done:
+    ECDSA_SIG_free(esig);
+    OPENSSL_free(sig);
+    OPENSSL_free(e);
+    BN_free(r);
+    BN_free(s);
+    BN_free(priv);
+    EC_POINT_free(pub);
+    EC_KEY_free(key);
+    EC_GROUP_free(group);
+    return ok;
+}
+
 #endif
 
 int setup_tests(void)
@@ -372,6 +510,7 @@ int setup_tests(void)
 #else
     ADD_TEST(sm2_crypt_test);
     ADD_TEST(sm2_sig_test);
+    ADD_ALL_TESTS(sm2_sign_kat_test, OSSL_NELEM(sm2_sign_kats));
 #endif
     return 1;
 }
