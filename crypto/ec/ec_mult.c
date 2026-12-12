@@ -216,9 +216,9 @@ int ec_scalar_mul_ladder(const EC_GROUP *group, EC_POINT *r,
      * Constant-timeness of this copy depends on the caller: BN_copy() moves
      * scalar->top words.  Secret scalars are therefore expected to arrive
      * fixed-top, so that their top is a public, value-independent width and
-     * the copy length does not leak their magnitude.  ECDSA satisfies this
-     * in ecdsa_sign_setup(); the SM2 signing path does not yet.  The
-     * fixed-top pinning below makes the subsequent arithmetic constant time
+     * the copy length does not leak their magnitude.  ECDSA and SM2 signing
+     * satisfy this in ecdsa_sign_setup() and sm2_sig_gen().  The fixed-top
+     * pinning below makes the subsequent arithmetic constant time
      * regardless, but cannot retroactively fix the copy length here.
      */
     if (!BN_copy(k, scalar)) {
