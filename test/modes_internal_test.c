@@ -884,10 +884,172 @@ static int test_gcm128(int idx)
     return 1;
 }
 
+#ifndef OPENSSL_NO_OCB
+/**********************************************************************
+ *
+ * Test of ocb128
+ *
+ ***/
+
+/*
+ * OCB-AES-128 test vector of RFC 7253 with a 40 byte message: two full
+ * blocks and a partial one.  The associated data is the same as the
+ * message.
+ */
+static const u8 OCB_K[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+};
+
+static const u8 OCB_N[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b
+};
+
+static const u8 OCB_P[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27
+};
+
+static const u8 OCB_C[] = {
+    0xbe, 0xa5, 0xe8, 0x79, 0x8d, 0xbe, 0x71, 0x10,
+    0x03, 0x1c, 0x14, 0x4d, 0xa0, 0xb2, 0x61, 0x22,
+    0xce, 0xaa, 0xb9, 0xb0, 0x5d, 0xf7, 0x71, 0xa6,
+    0x57, 0x14, 0x9d, 0x53, 0x77, 0x34, 0x63, 0xcb,
+    0x68, 0xc6, 0x57, 0x78, 0xb0, 0x58, 0xa6, 0x35
+};
+
+static const u8 OCB_T[] = {
+    0x65, 0x9c, 0x62, 0x32, 0x11, 0xde, 0xea, 0x0d,
+    0xe3, 0x0d, 0x2c, 0x38, 0x18, 0x79, 0xf4, 0xc8
+};
+
+static size_t ocb_ntz(size_t n)
+{
+    size_t cnt = 0;
+
+    while ((n & 1) == 0) {
+        n >>= 1;
+        cnt++;
+    }
+    return cnt;
+}
+
+static void ocb_xor16(unsigned char *out, const unsigned char *a,
+                      const unsigned char *b)
+{
+    size_t i;
+
+    for (i = 0; i < 16; i++)
+        out[i] = a[i] ^ b[i];
+}
+
+/*
+ * Stream functions that process full blocks the way aesni_ocb_encrypt()
+ * and aesni_ocb_decrypt() do, but with AES_encrypt() and AES_decrypt():
+ * they make CRYPTO_ocb128_encrypt() and CRYPTO_ocb128_decrypt() take the
+ * code path of the accelerated implementations on any CPU.
+ */
+static void ocb_stream_encrypt(const unsigned char *in, unsigned char *out,
+                               size_t blocks, const void *key,
+                               size_t start_block_num,
+                               unsigned char offset_i[16],
+                               const unsigned char L_[][16],
+                               unsigned char checksum[16])
+{
+    unsigned char tmp[16];
+
+    for (; blocks > 0; blocks--, start_block_num++, in += 16, out += 16) {
+        ocb_xor16(offset_i, offset_i, L_[ocb_ntz(start_block_num)]);
+        ocb_xor16(checksum, checksum, in);
+        ocb_xor16(tmp, in, offset_i);
+        AES_encrypt(tmp, tmp, key);
+        ocb_xor16(out, tmp, offset_i);
+    }
+}
+
+static void ocb_stream_decrypt(const unsigned char *in, unsigned char *out,
+                               size_t blocks, const void *key,
+                               size_t start_block_num,
+                               unsigned char offset_i[16],
+                               const unsigned char L_[][16],
+                               unsigned char checksum[16])
+{
+    unsigned char tmp[16];
+
+    for (; blocks > 0; blocks--, start_block_num++, in += 16, out += 16) {
+        ocb_xor16(offset_i, offset_i, L_[ocb_ntz(start_block_num)]);
+        ocb_xor16(tmp, in, offset_i);
+        AES_decrypt(tmp, tmp, key);
+        ocb_xor16(out, tmp, offset_i);
+        ocb_xor16(checksum, checksum, out);
+    }
+}
+
+/*
+ * Encrypt and decrypt the test vector in one call each, without a stream
+ * function (test 0) and with one (test 1).  With a stream function, the
+ * partial last block used to be taken from the start of the buffers
+ * (CVE-2025-69418).
+ */
+static int test_ocb128(int idx)
+{
+    unsigned char out[sizeof(OCB_P)];
+    AES_KEY enckey, deckey;
+    OCB128_CONTEXT ctx;
+    int ret = 0;
+
+    if (!TEST_int_eq(AES_set_encrypt_key(OCB_K, sizeof(OCB_K) * 8, &enckey), 0)
+            || !TEST_int_eq(AES_set_decrypt_key(OCB_K, sizeof(OCB_K) * 8,
+                                                &deckey), 0))
+        return 0;
+
+    if (!TEST_true(CRYPTO_ocb128_init(&ctx, &enckey, &deckey,
+                                      (block128_f)AES_encrypt,
+                                      (block128_f)AES_decrypt,
+                                      idx == 0 ? NULL : ocb_stream_encrypt)))
+        return 0;
+    if (!TEST_true(CRYPTO_ocb128_setiv(&ctx, OCB_N, sizeof(OCB_N), 16))
+            || !TEST_true(CRYPTO_ocb128_aad(&ctx, OCB_P, sizeof(OCB_P)))
+            || !TEST_true(CRYPTO_ocb128_encrypt(&ctx, OCB_P, out,
+                                                sizeof(OCB_P)))
+            || !TEST_mem_eq(out, sizeof(out), OCB_C, sizeof(OCB_C))
+            || !TEST_int_eq(CRYPTO_ocb128_finish(&ctx, OCB_T,
+                                                 sizeof(OCB_T)), 0))
+        goto err;
+    CRYPTO_ocb128_cleanup(&ctx);
+
+    if (!TEST_true(CRYPTO_ocb128_init(&ctx, &enckey, &deckey,
+                                      (block128_f)AES_encrypt,
+                                      (block128_f)AES_decrypt,
+                                      idx == 0 ? NULL : ocb_stream_decrypt)))
+        return 0;
+    if (!TEST_true(CRYPTO_ocb128_setiv(&ctx, OCB_N, sizeof(OCB_N), 16))
+            || !TEST_true(CRYPTO_ocb128_aad(&ctx, OCB_P, sizeof(OCB_P)))
+            || !TEST_true(CRYPTO_ocb128_decrypt(&ctx, OCB_C, out,
+                                                sizeof(OCB_C)))
+            || !TEST_mem_eq(out, sizeof(out), OCB_P, sizeof(OCB_P))
+            || !TEST_int_eq(CRYPTO_ocb128_finish(&ctx, OCB_T,
+                                                 sizeof(OCB_T)), 0))
+        goto err;
+
+    ret = 1;
+ err:
+    CRYPTO_ocb128_cleanup(&ctx);
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_aes_cts128, OSSL_NELEM(aes_cts128_vectors));
     ADD_ALL_TESTS(test_aes_cts128_nist, OSSL_NELEM(aes_cts128_vectors));
     ADD_ALL_TESTS(test_gcm128, OSSL_NELEM(gcm128_vectors));
+#ifndef OPENSSL_NO_OCB
+    ADD_ALL_TESTS(test_ocb128, 2);
+#endif
     return 1;
 }
