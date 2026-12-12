@@ -5,6 +5,7 @@
 #include <openssl/err.h>
 #include <openssl/x509.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 
 #include "testutil.h"
 
@@ -45,6 +46,77 @@ static int test_encrypt_decrypt(void)
     testresult = 1;
  end:
     sk_X509_free(certstack);
+    BIO_free(msgbio);
+    BIO_free(outmsgbio);
+    CMS_ContentInfo_free(content);
+
+    return testresult;
+}
+
+/*
+ * The RSAES-OAEP parameters of a KeyTransRecipientInfo may give the default,
+ * empty label explicitly, as a pSpecified pSourceFunc with an empty OCTET
+ * STRING. Such a message must decrypt like one that leaves it out.
+ */
+static int test_oaep_explicit_empty_label(void)
+{
+    int testresult = 0;
+    const char *msg = "Hello world";
+    BIO *msgbio = BIO_new_mem_buf(msg, strlen(msg));
+    BIO *outmsgbio = BIO_new(BIO_s_mem());
+    CMS_ContentInfo *content = NULL;
+    CMS_RecipientInfo *ri;
+    EVP_PKEY_CTX *pctx;
+    X509_ALGOR *alg = NULL;
+    RSA_OAEP_PARAMS *oaep = NULL;
+    ASN1_OCTET_STRING *label = NULL;
+    char buf[80];
+
+    if (!TEST_ptr(msgbio) || !TEST_ptr(outmsgbio))
+        goto end;
+
+    /* Encrypt to the RSA key with RSAES-OAEP and the default parameters */
+    if (!TEST_ptr(content = CMS_encrypt(NULL, NULL, EVP_aes_128_cbc(),
+                                        CMS_PARTIAL))
+            || !TEST_ptr(ri = CMS_add1_recipient_cert(content, cert,
+                                                      CMS_KEY_PARAM))
+            || !TEST_ptr(pctx = CMS_RecipientInfo_get0_pkey_ctx(ri))
+            || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx,
+                                                       RSA_PKCS1_OAEP_PADDING),
+                            0)
+            || !TEST_true(CMS_final(content, msgbio, NULL, 0)))
+        goto end;
+
+    /* Add the empty label to the OAEP parameters, which leave it out */
+    if (!TEST_int_gt(CMS_RecipientInfo_ktri_get0_algs(ri, NULL, NULL, &alg),
+                     0)
+            || !TEST_int_eq(OBJ_obj2nid(alg->algorithm), NID_rsaesOaep)
+            || !TEST_ptr(oaep = ASN1_TYPE_unpack_sequence(
+                             ASN1_ITEM_rptr(RSA_OAEP_PARAMS), alg->parameter))
+            || !TEST_ptr_null(oaep->pSourceFunc)
+            || !TEST_ptr(oaep->pSourceFunc = X509_ALGOR_new())
+            || !TEST_ptr(label = ASN1_OCTET_STRING_new())
+            || !TEST_true(X509_ALGOR_set0(oaep->pSourceFunc,
+                                          OBJ_nid2obj(NID_pSpecified),
+                                          V_ASN1_OCTET_STRING, label)))
+        goto end;
+    label = NULL;
+    if (!TEST_ptr(ASN1_TYPE_pack_sequence(ASN1_ITEM_rptr(RSA_OAEP_PARAMS),
+                                          oaep, &alg->parameter)))
+        goto end;
+
+    if (!TEST_true(CMS_decrypt(content, privkey, cert, NULL, outmsgbio, 0)))
+        goto end;
+
+    /* Check we got the message we first started with */
+    if (!TEST_int_eq(BIO_gets(outmsgbio, buf, sizeof(buf)), strlen(msg))
+            || !TEST_int_eq(strcmp(buf, msg), 0))
+        goto end;
+
+    testresult = 1;
+ end:
+    ASN1_OCTET_STRING_free(label);
+    RSA_OAEP_PARAMS_free(oaep);
     BIO_free(msgbio);
     BIO_free(outmsgbio);
     CMS_ContentInfo_free(content);
@@ -223,6 +295,7 @@ int setup_tests(void)
     BIO_free(privkeybio);
 
     ADD_TEST(test_encrypt_decrypt);
+    ADD_TEST(test_oaep_explicit_empty_label);
     ADD_TEST(test_pwri_kek_unwrap_short_encrypted_key);
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_kari_wrap_pad_unwrap_overflow);

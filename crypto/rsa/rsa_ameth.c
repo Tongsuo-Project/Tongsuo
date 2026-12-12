@@ -978,7 +978,11 @@ static int rsa_cms_decrypt(CMS_RecipientInfo *ri)
         goto err;
     if (EVP_PKEY_CTX_set_rsa_mgf1_md(pkctx, mgf1md) <= 0)
         goto err;
-    if (label != NULL) {
+    /*
+     * An empty label is the default one: leave it unset, OPENSSL_memdup()
+     * cannot copy 0 bytes.
+     */
+    if (label != NULL && labellen > 0) {
         unsigned char *dup_label = OPENSSL_memdup(label, labellen);
 
         if (dup_label == NULL)
