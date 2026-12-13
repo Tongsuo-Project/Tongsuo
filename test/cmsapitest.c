@@ -167,6 +167,75 @@ static int test_pwri_kek_unwrap_short_encrypted_key(void)
     return ret;
 }
 
+/*
+ * A PasswordRecipientInfo whose key encryption cipher is unknown must fail
+ * with CMS_R_UNKNOWN_CIPHER, and must not leak the decoded cipher algorithm
+ * identifier (which LeakSanitizer and the crypto-mdebug leak check report).
+ *
+ * The message is encrypted with AES-256-CBC and a password, with AES-128-CBC
+ * as the key encryption cipher; then the OID of AES-128-CBC, which is only
+ * in the PasswordRecipientInfo, is changed to an unassigned one.
+ */
+static int test_pwri_unknown_kek_cipher(void)
+{
+    /* DER encoding of the id-aes128-CBC OID (2.16.840.1.101.3.4.1.2) */
+    static const unsigned char aes128_cbc_oid[] = {
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x02
+    };
+    const char *msg = "secret content for pwri";
+    BIO *msgbio = NULL;
+    CMS_ContentInfo *cms = NULL, *cms2 = NULL;
+    unsigned char *pass = NULL, *der = NULL;
+    const unsigned char *p;
+    unsigned long err;
+    int derlen, i, patched = 0, ret = 0;
+
+    if (!TEST_ptr(msgbio = BIO_new_mem_buf(msg, strlen(msg)))
+        || !TEST_ptr(cms = CMS_encrypt(NULL, NULL, EVP_aes_256_cbc(),
+                                       CMS_PARTIAL))
+        || !TEST_ptr(pass = (unsigned char *)OPENSSL_strdup("password")))
+        goto end;
+    /* The recipient info takes the password */
+    if (!TEST_ptr(CMS_add0_recipient_password(cms, -1, NID_undef, NID_undef,
+                                              pass, -1, EVP_aes_128_cbc()))) {
+        OPENSSL_free(pass);
+        goto end;
+    }
+    if (!TEST_true(CMS_final(cms, msgbio, NULL, 0))
+        || !TEST_int_gt(derlen = i2d_CMS_ContentInfo(cms, &der), 0))
+        goto end;
+
+    for (i = 0; i + (int)sizeof(aes128_cbc_oid) <= derlen; i++) {
+        if (memcmp(der + i, aes128_cbc_oid, sizeof(aes128_cbc_oid)) == 0) {
+            der[i + sizeof(aes128_cbc_oid) - 1] = 0x7f;
+            patched++;
+        }
+    }
+    p = der;
+    if (!TEST_int_eq(patched, 1)
+        || !TEST_ptr(cms2 = d2i_CMS_ContentInfo(NULL, &p, derlen)))
+        goto end;
+
+    ERR_clear_error();
+    if (!TEST_false(CMS_decrypt_set1_password(cms2,
+                                              (unsigned char *)"password",
+                                              -1)))
+        goto end;
+    err = ERR_peek_error();
+    if (!TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_CMS)
+        || !TEST_int_eq(ERR_GET_REASON(err), CMS_R_UNKNOWN_CIPHER))
+        goto end;
+
+    ret = 1;
+ end:
+    ERR_clear_error();
+    OPENSSL_free(der);
+    CMS_ContentInfo_free(cms);
+    CMS_ContentInfo_free(cms2);
+    BIO_free(msgbio);
+    return ret;
+}
+
 #ifndef OPENSSL_NO_EC
 
 /*
@@ -297,6 +366,7 @@ int setup_tests(void)
     ADD_TEST(test_encrypt_decrypt);
     ADD_TEST(test_oaep_explicit_empty_label);
     ADD_TEST(test_pwri_kek_unwrap_short_encrypted_key);
+    ADD_TEST(test_pwri_unknown_kek_cipher);
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_kari_wrap_pad_unwrap_overflow);
 #endif
