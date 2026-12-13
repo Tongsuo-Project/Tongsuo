@@ -46,6 +46,7 @@ INCLUDE_MAIN___test_libtestutil_OLB = /INCLUDE=MAIN
           bioprinttest sslapitest babasslapitest dtlstest sslcorrupttest bio_enc_test \
           pkey_meth_test pkey_meth_kdf_test evp_kdf_test uitest cipherbytes_test \
           asn1_encode_test asn1_decode_test asn1_string_table_test \
+          asn1_string_length_test \
           x509_time_test x509_dup_cert_test x509_check_cert_pkey_test \
           recordlentest drbgtest sslbuffertest \
           recordlentest drbgtest drbg_cavs_test sslbuffertest \
@@ -443,6 +444,10 @@ INCLUDE_MAIN___test_libtestutil_OLB = /INCLUDE=MAIN
   SOURCE[asn1_string_table_test]=asn1_string_table_test.c
   INCLUDE[asn1_string_table_test]=../include
   DEPEND[asn1_string_table_test]=../libcrypto libtestutil.a
+
+  SOURCE[asn1_string_length_test]=asn1_string_length_test.c
+  INCLUDE[asn1_string_length_test]=../include
+  DEPEND[asn1_string_length_test]=../libcrypto libtestutil.a
 
   SOURCE[time_offset_test]=time_offset_test.c
   INCLUDE[time_offset_test]=../include
