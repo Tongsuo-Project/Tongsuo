@@ -63,6 +63,7 @@ IF[{- !$disabled{tests} -}]
           context_internal_test aesgcmtest params_test evp_pkey_dparams_test \
           keymgmt_internal_test hexstr_test provider_status_test defltfips_test \
           bio_readbuffer_test user_property_test pkcs7_test upcallstest \
+          ts_ess_attr_test \
           provfetchtest prov_config_test rand_test babasslapitest tsapi_test \
           ca_internals_test bio_tfo_test membio_test bio_dgram_test list_test \
           fips_version_test x509_test hpke_test pairwise_fail_test \
@@ -433,6 +434,10 @@ IF[{- !$disabled{tests} -}]
   SOURCE[pkcs7_test]=pkcs7_test.c
   INCLUDE[pkcs7_test]=../include ../apps/include
   DEPEND[pkcs7_test]=../libcrypto libtestutil.a
+
+  SOURCE[ts_ess_attr_test]=ts_ess_attr_test.c
+  INCLUDE[ts_ess_attr_test]=../include ../apps/include
+  DEPEND[ts_ess_attr_test]=../libcrypto libtestutil.a
 
   SOURCE[byteorder_test]=byteorder_test.c
   INCLUDE[byteorder_test]=../include ../apps/include
