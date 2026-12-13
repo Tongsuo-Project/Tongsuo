@@ -16,5 +16,7 @@ setup("test_pkcs7_pkcs12");
 plan tests => 1;
 
 ok(run(test(["pkcs7_pkcs12_test",
-             srctop_file("test", "certs", "ee-cert.pem")])),
+             srctop_file("test", "certs", "ee-cert.pem"),
+             srctop_file("test", "certs", "root-key.pem"),
+             srctop_file("test", "certs", "ee-key.pem")])),
    "running pkcs7_pkcs12_test");
