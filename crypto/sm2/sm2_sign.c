@@ -196,6 +196,7 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
     BIGNUM *s = NULL;
     BIGNUM *x1 = NULL;
     BIGNUM *tmp = NULL;
+    BIGNUM *d = NULL;
     BN_MONT_CTX *mont = EC_GROUP_get_mont_data(group);
 
     if (mont == NULL) {
@@ -212,9 +213,21 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
     BN_CTX_start(ctx);
     k = BN_CTX_get(ctx);
     x1 = BN_CTX_get(ctx);
+    d = BN_CTX_get(ctx);
     tmp = BN_CTX_get(ctx);
     if (tmp == NULL) {
         SM2err(SM2_F_SM2_SIG_GEN, ERR_R_MALLOC_FAILURE);
+        goto done;
+    }
+
+    /*
+     * Copy the private key with the width of the order, in constant time
+     * (d = dA + 0 mod n): BN_add() and bn_mul_mont_fixed_top() take another
+     * path, and another time, for a key with fewer words than the order.
+     */
+    BN_zero(tmp);
+    if (!bn_mod_add_fixed_top(d, dA, tmp, order)) {
+        SM2err(SM2_F_SM2_SIG_GEN, ERR_R_BN_LIB);
         goto done;
     }
 
@@ -285,16 +298,18 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
          * that the running time does not depend on the secret k or dA (the
          * generic BN_mod_mul()/BN_sub() used previously reduce via BN_div(),
          * whose timing is value dependent).  This mirrors the ECDSA path.
+         * The private key is used as d, with the width of the order, and
+         * 1 + dA is computed with bn_mod_add_fixed_top() for the same reason.
          *
          * s holds (1 + dA)^-1 throughout; the (k - r * dA) term is built in
          * tmp.  bn_mul_mont_fixed_top() with one operand in the Montgomery
          * domain yields the plain product, and the final
          * BN_mod_mul_montgomery() returns the user-visible, normalised value.
          */
-        if (!BN_add(s, dA, BN_value_one())
+        if (!bn_mod_add_fixed_top(s, d, BN_value_one(), order)
                 || !ec_group_do_inverse_ord(group, s, s, ctx)
                 || !bn_to_mont_fixed_top(tmp, r, mont, ctx)
-                || !bn_mul_mont_fixed_top(tmp, tmp, dA, mont, ctx)
+                || !bn_mul_mont_fixed_top(tmp, tmp, d, mont, ctx)
                 || !bn_mod_sub_fixed_top(tmp, k, tmp, order)
                 || !bn_to_mont_fixed_top(tmp, tmp, mont, ctx)
                 || !BN_mod_mul_montgomery(s, tmp, s, mont, ctx)) {
