@@ -9888,6 +9888,70 @@ static int test_unknown_sigalgs_groups(void)
     return ret;
 }
 
+#if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_EC)
+/*
+ * A TLS 1.3 server in Suite B mode only uses P-256 and P-384, whatever its
+ * configured group list (CVE-2026-35190).  The server keeps the default
+ * list, whose tuples cover many more groups than the two Suite B ones, and
+ * the client offers a key share for P-521 only.
+ * Test 0: The client also supports P-384: HelloRetryRequest for P-384
+ * Test 1: As test 0, with server preference
+ * Test 2: The client supports P-521 only: no shared group
+ * Test 3: As test 2, with server preference
+ */
+static int test_tls13_suiteb_groups(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *ecdsacert = test_mk_file_path(certsdir, "p256-server-cert.pem");
+    char *ecdsakey = test_mk_file_path(certsdir, "p256-server-key.pem");
+    const char *groups = idx < 2 ? "P-521:P-384" : "P-521";
+    int testresult = 0;
+
+    if (!TEST_ptr(ecdsacert)
+            || !TEST_ptr(ecdsakey)
+            || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+                                              TLS_client_method(),
+                                              TLS1_3_VERSION, TLS1_3_VERSION,
+                                              &sctx, &cctx, ecdsacert,
+                                              ecdsakey)))
+        goto end;
+
+    SSL_CTX_set_cert_flags(sctx, SSL_CERT_FLAG_SUITEB_128_LOS);
+    if (idx % 2 == 1)
+        SSL_CTX_set_options(sctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+
+    if (!TEST_true(SSL_CTX_set1_groups_list(cctx, groups))
+            || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+                                             &clientssl, NULL, NULL)))
+        goto end;
+
+    if (idx < 2) {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                                             SSL_ERROR_NONE))
+                || !TEST_int_eq(SSL_get_negotiated_group(serverssl),
+                                NID_secp384r1))
+            goto end;
+    } else {
+        /* The server fails with SSL_R_NO_SUITABLE_KEY_SHARE */
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                                              SSL_ERROR_NONE)))
+            goto end;
+    }
+
+    testresult = 1;
+
+ end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(ecdsacert);
+    OPENSSL_free(ecdsakey);
+    return testresult;
+}
+#endif
+
 #if (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)) || !defined(OPENSSL_NO_ML_KEM)
 static int test_configuration_of_groups(void)
 {
@@ -14283,6 +14347,9 @@ int setup_tests(void)
 # else
     /* Test with only TLSv1.3 versions */
     ADD_ALL_TESTS(test_key_exchange, 18);
+# endif
+# ifndef OPENSSL_NO_EC
+    ADD_ALL_TESTS(test_tls13_suiteb_groups, 4);
 # endif
     ADD_ALL_TESTS(test_custom_exts, 6);
     ADD_TEST(test_stateless);
