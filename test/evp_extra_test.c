@@ -7741,6 +7741,76 @@ err:
     return test;
 }
 
+/*
+ * AES-SIV computes the tag when the payload is processed, so AAD passed
+ * after the payload cannot be authenticated: it must be rejected when
+ * encrypting and when decrypting, through EVP_EncryptUpdate() or
+ * EVP_DecryptUpdate() and through EVP_Cipher() (CVE-2026-120666).
+ * Test 0: encrypt, EVP_EncryptUpdate()
+ * Test 1: decrypt, EVP_DecryptUpdate()
+ * Test 2: encrypt, EVP_Cipher()
+ * Test 3: decrypt, EVP_Cipher()
+ */
+static int test_aes_siv_late_aad(int idx)
+{
+    unsigned char key[32] = { 7 };
+    unsigned char aad[] = "aad";
+    unsigned char in[6] = "input";
+    unsigned char ct[6] = { 0 }, out[6] = { 0 };
+    unsigned char tag[16];
+    int enc = (idx % 2) == 0, use_cipher = idx >= 2;
+    int len, ret = 0;
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(testctx, "AES-128-SIV", NULL);
+
+    if (cipher == NULL)
+        return TEST_skip("AES-128-SIV cipher is not available");
+
+    /* Encrypt with AAD first, for the ciphertext and tag to decrypt. */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex(ctx, cipher, NULL, key, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ct, &len, in, sizeof(in)))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                          sizeof(tag), tag))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &len)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    ERR_clear_error();
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_CipherInit_ex(ctx, cipher, NULL, key, NULL, enc))
+        || (!enc && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                                   sizeof(tag), tag))))
+        goto err;
+
+    if (use_cipher) {
+        if (!TEST_int_ge(EVP_Cipher(ctx, NULL, aad, sizeof(aad)), 0)
+            || !TEST_int_ge(EVP_Cipher(ctx, out, enc ? in : ct, sizeof(in)), 0)
+            || !TEST_mem_eq(out, sizeof(out), enc ? ct : in, sizeof(in))
+            || !TEST_int_lt(EVP_Cipher(ctx, NULL, aad, sizeof(aad)), 0))
+            goto err;
+    } else {
+        if (!TEST_true(EVP_CipherUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+            || !TEST_true(EVP_CipherUpdate(ctx, out, &len, enc ? in : ct,
+                                           sizeof(in)))
+            || !TEST_mem_eq(out, len, enc ? ct : in, sizeof(in))
+            || !TEST_false(EVP_CipherUpdate(ctx, NULL, &len, aad,
+                                            sizeof(aad))))
+            goto err;
+    }
+    if (!TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                     PROV_R_UPDATE_CALL_OUT_OF_ORDER))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
 static int test_invalid_ctx_for_digest(void)
 {
     int ret;
@@ -8480,6 +8550,7 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_siv_reinit_aad_replay_no_nonce);
     ADD_TEST(test_aes_gcm_siv_reinit_aad_params_only_keeps);
     ADD_TEST(test_aes_gcm_siv_zero_length_aad);
+    ADD_ALL_TESTS(test_aes_siv_late_aad, 4);
 
     ADD_TEST(test_invalid_ctx_for_digest);
 
