@@ -457,6 +457,7 @@ int qtest_supports_blocking(void)
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
 static int globserverret = 0;
 static TSAN_QUALIFIER int abortserverthread = 0;
+static TSAN_QUALIFIER int serverthreaddone = 0;
 static QUIC_TSERVER *globtserv;
 static const thread_t thread_zero;
 static void run_server_thread(void)
@@ -467,6 +468,7 @@ static void run_server_thread(void)
      * fast
      */
     globserverret = qtest_create_quic_connection(globtserv, NULL);
+    tsan_store(&serverthreaddone, 1);
 }
 #endif
 
@@ -551,6 +553,7 @@ int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
          * connection
          */
         globtserv = qtserv;
+        tsan_store(&serverthreaddone, 0);
         if (!TEST_true(run_thread(&t, run_server_thread)))
             goto err;
 
@@ -646,6 +649,17 @@ int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
         client_ready = 1;
         ossl_crypto_condvar_broadcast(client_ready_cond);
         ossl_crypto_mutex_unlock(client_ready_mutex);
+        /*
+         * SSL_connect() returns once the client has queued its Finished,
+         * which it may not have sent yet, e.g. when its congestion window is
+         * still full of Initial retransmissions. Keep the client going until
+         * the server thread has seen the handshake complete, rather than
+         * leave the server to time out.
+         */
+        while (!tsan_load(&serverthreaddone)) {
+            SSL_handle_events(clientssl);
+            OSSL_sleep(1);
+        }
         if (!TEST_true(wait_for_thread(t)) || !TEST_true(globserverret))
             goto err;
 #else
