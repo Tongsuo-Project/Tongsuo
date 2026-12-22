@@ -241,12 +241,15 @@ OSSL_ENCRYPTION_LEVEL SSL_quic_write_level(const SSL *s)
 
 void SSL_set_quic_use_legacy_codepoint(SSL *s, int use_legacy)
 {
-    /* 
-        Empty implementation for the compatibility with XQUIC.
-        TODO: Remove this function, since RFC 9000 has been published.
-     */
-    (void)s;
-    (void)use_legacy;
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
+
+    if (sc == NULL)
+        return;
+
+    sc->quic_use_legacy_codepoint = (use_legacy != 0);
+    if (sc->qtls != NULL)
+        ossl_quic_tls_set_use_legacy_codepoint(sc->qtls,
+                                               sc->quic_use_legacy_codepoint);
 }
 
 int SSL_set_quic_method(SSL *s, const SSL_QUIC_METHOD *quic_api_method)
@@ -284,6 +287,14 @@ int SSL_set_quic_method(SSL *s, const SSL_QUIC_METHOD *quic_api_method)
     }
 
     sc->quic_api_method = quic_api_method;
+
+    if (sc->quic_api_method_transport_params != NULL
+        && !SSL_set_quic_tls_transport_params(s,
+                                              sc->quic_api_method_transport_params,
+                                              sc->quic_api_method_transport_params_len)) {
+        return 0;
+    }
+
     return 1;
 }
 
@@ -478,12 +489,21 @@ int SSL_set_quic_transport_params(SSL *ssl, const uint8_t *params,
                                   size_t params_len)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+    uint8_t *tmp;
+
     if (sc == NULL || params == NULL || params_len == 0)
         return 0;
 
+    tmp = OPENSSL_memdup(params, params_len);
+    if (tmp == NULL)
+        return 0;
+
     OPENSSL_free(sc->quic_api_method_transport_params);
-    sc->quic_api_method_transport_params = OPENSSL_memdup(params, params_len);
+    sc->quic_api_method_transport_params = tmp;
     sc->quic_api_method_transport_params_len = params_len;
+
+    if (sc->qtls == NULL)
+        return 1;
 
     return SSL_set_quic_tls_transport_params(ssl, sc->quic_api_method_transport_params,
                                              sc->quic_api_method_transport_params_len);

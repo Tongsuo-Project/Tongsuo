@@ -111,4 +111,9 @@ int ossl_quic_tls_is_cert_request(QUIC_TLS *qtls);
 int ossl_quic_tls_has_bad_max_early_data(QUIC_TLS *qtls);
 
 int ossl_quic_tls_set_early_data_enabled(QUIC_TLS *qtls, int enabled);
+
+void ossl_quic_tls_set_use_legacy_codepoint(QUIC_TLS *qtls, int use_legacy);
+int ossl_quic_tls_is_using_legacy_codepoint(const QUIC_TLS *qtls);
+void ossl_quic_tls_clear_peer_transport_params(QUIC_TLS *qtls);
+int ossl_quic_tls_got_peer_transport_params(const QUIC_TLS *qtls);
 #endif

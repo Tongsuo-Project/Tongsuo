@@ -13896,6 +13896,96 @@ end:
     return testresult;
 }
 
+/*
+ * Test QUIC draft-29 legacy codepoint (0xffa5) vs RFC 9000 (0x39):
+ *   0: Both legacy (0xffa5), set after SSL_set_quic_method -> success
+ *   1: Both legacy (0xffa5), set before SSL_set_quic_method -> success
+ *   2: Client legacy (0xffa5), Server RFC 9000 (0x39) -> fail with alert
+ *   3: Client RFC 9000 (0x39), Server legacy (0xffa5) -> fail with alert
+ */
+static int test_quic_tls_legacy_codepoint(int idx)
+{
+    int testresult = 0;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    const unsigned char cparams[] = { 0xff, 0xa5, 0x01, 0x01 };
+    const unsigned char sparams[] = { 0xff, 0xa5, 0x02, 0x02 };
+    const unsigned char *cpeerparams = NULL, *speerparams = NULL;
+    size_t cpeerparams_len = 0, speerparams_len = 0;
+    int cm_count = 0, sm_count = 0;
+
+    quic_api_test_alert = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+                                       TLS_client_method(), TLS1_3_VERSION, 0,
+                                       &sctx, &cctx, cert, privkey))
+            || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                                             NULL, NULL)))
+        goto end;
+
+    SSL_set_bio(serverssl, NULL, NULL);
+    SSL_set_bio(clientssl, NULL, NULL);
+
+    if (idx == 1) {
+        SSL_set_quic_use_legacy_codepoint(clientssl, 1);
+        SSL_set_quic_use_legacy_codepoint(serverssl, 1);
+    }
+
+    if (!TEST_true(SSL_set_quic_method(clientssl, &quic_api_method))
+            || !TEST_true(SSL_set_quic_method(serverssl, &quic_api_method))
+            || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                        sizeof(cparams)))
+            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                        sizeof(sparams)))
+            || !TEST_true(SSL_set_app_data(serverssl, clientssl))
+            || !TEST_true(SSL_set_app_data(clientssl, serverssl)))
+        goto end;
+
+    if (idx == 0) {
+        SSL_set_quic_use_legacy_codepoint(clientssl, 1);
+        SSL_set_quic_use_legacy_codepoint(serverssl, 1);
+    } else if (idx == 2) {
+        SSL_set_quic_use_legacy_codepoint(clientssl, 1);
+        SSL_set_quic_use_legacy_codepoint(serverssl, 0);
+    } else if (idx == 3) {
+        SSL_set_quic_use_legacy_codepoint(clientssl, 0);
+        SSL_set_quic_use_legacy_codepoint(serverssl, 1);
+    }
+
+    if (idx <= 1) {
+        if (!TEST_true(create_bare_ssl_connection_ex(serverssl, clientssl,
+                                                     SSL_ERROR_NONE, 1, 0,
+                                                     &cm_count, &sm_count))
+                || !TEST_int_eq(quic_api_test_alert, 0))
+            goto end;
+
+        SSL_get_peer_quic_transport_params(clientssl, &cpeerparams,
+                                           &cpeerparams_len);
+        SSL_get_peer_quic_transport_params(serverssl, &speerparams,
+                                           &speerparams_len);
+        if (!TEST_mem_eq(sparams, sizeof(sparams), cpeerparams, cpeerparams_len)
+                || !TEST_mem_eq(cparams, sizeof(cparams), speerparams,
+                                speerparams_len))
+            goto end;
+    } else {
+        if (!TEST_false(create_bare_ssl_connection_ex(serverssl, clientssl,
+                                                      SSL_ERROR_NONE, 1, 0,
+                                                      &cm_count, &sm_count))
+                || !TEST_int_eq(quic_api_test_alert, 1))
+            goto end;
+        ERR_clear_error();
+    }
+
+    testresult = 1;
+end:
+    quic_api_test_alert = 0;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 
 static int test_no_renegotiation(int idx)
@@ -14387,6 +14477,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_quic_tls, 6);
     ADD_TEST(test_quic_tls_early_data);
     ADD_TEST(test_quic_tls_api_method);
+    ADD_ALL_TESTS(test_quic_tls_legacy_codepoint, 4);
 #endif
     ADD_ALL_TESTS(test_no_renegotiation, 2);
 #if defined(DO_SSL_TRACE_TEST)

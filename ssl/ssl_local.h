@@ -1359,6 +1359,7 @@ struct ssl_connection_st {
      */
     uint8_t *quic_api_method_transport_params;
     size_t quic_api_method_transport_params_len;
+    int quic_use_legacy_codepoint;
 
     /* QUIC early data context */
     uint8_t *quic_early_data_context;
