@@ -13,6 +13,13 @@
 /out.*
 /tmp.*
 /configdata.pm
+/builddata.pm
+/installdata.pm
+/OpenSSLConfig.cmake
+/OpenSSLConfigVersion.cmake
+/exporters/OpenSSLConfig.cmake
+/exporters/OpenSSLConfigVersion.cmake
+/exporters/*.pc
 
 # Links under apps
 /apps/CA.pl
@@ -21,14 +28,18 @@
 
 # Auto generated headers
 /crypto/buildinf.h
+/crypto/params_idx.c
 /include/crypto/*_conf.h
+/include/internal/param_names.h
 /include/openssl/asn1.h
 /include/openssl/asn1t.h
 /include/openssl/bio.h
 /include/openssl/cmp.h
 /include/openssl/cms.h
+/include/openssl/comp.h
 /include/openssl/conf.h
 /include/openssl/configuration.h
+/include/openssl/core_names.h
 /include/openssl/crmf.h
 /include/openssl/crypto.h
 /include/openssl/ct.h
@@ -46,6 +57,7 @@
 /include/openssl/ui.h
 /include/openssl/x509.h
 /include/openssl/x509v3.h
+/include/openssl/x509_acert.h
 /include/openssl/x509_vfy.h
 
 # Auto generated doc files
@@ -56,13 +68,17 @@ providers/common/der/der_digests_gen.c
 providers/common/der/der_dsa_gen.c
 providers/common/der/der_ec_gen.c
 providers/common/der/der_ecx_gen.c
+providers/common/der/der_ml_dsa_gen.c
 providers/common/der/der_rsa_gen.c
+providers/common/der/der_slh_dsa_gen.c
 providers/common/der/der_wrap_gen.c
 providers/common/der/der_sm2_gen.c
 providers/common/include/prov/der_dsa.h
 providers/common/include/prov/der_ec.h
 providers/common/include/prov/der_ecx.h
+providers/common/include/prov/der_ml_dsa.h
 providers/common/include/prov/der_rsa.h
+providers/common/include/prov/der_slh_dsa.h
 providers/common/include/prov/der_digests.h
 providers/common/include/prov/der_wrap.h
 providers/common/include/prov/der_sm2.h
@@ -101,7 +117,9 @@ providers/smtc/smtckey.h
 /test/confdump
 /test/bio_prefix_text
 /test/evp_extra_test2
+/test/evp_pkey_ctx_new_from_name
 /test/threadstest_fips
+/test/timing_load_creds
 
 # Certain files that get created by tests on the fly
 /test-runs
