@@ -100,6 +100,16 @@ static int select_alpn_cb(SSL *ssl, const unsigned char **out,
     return SSL_TLSEXT_ERR_OK;
 }
 
+static unsigned int read_u16_be(const uint8_t *p)
+{
+    return ((unsigned int)p[0] << 8) | (unsigned int)p[1];
+}
+
+static size_t read_u24_be(const uint8_t *p)
+{
+    return ((size_t)p[0] << 16) | ((size_t)p[1] << 8) | (size_t)p[2];
+}
+
 /*
  * Inspect raw TLS 1.3 handshake messages (ClientHello / EncryptedExtensions)
  * emitted via QUIC crypto stream to verify exact extension codepoints on wire.
@@ -108,12 +118,12 @@ static int inspect_handshake_extensions(const uint8_t *data, size_t len,
                                         struct wire_endpoint_ctx *ctx)
 {
     size_t off = 0;
+    unsigned int ext_v1 = TLSEXT_TYPE_quic_transport_parameters;
+    unsigned int ext_draft = TLSEXT_TYPE_quic_transport_parameters_draft;
 
     while (off + 4 <= len) {
         uint8_t msg_type = data[off];
-        size_t msg_len = ((size_t)data[off + 1] << 16)
-                         | ((size_t)data[off + 2] << 8)
-                         | (size_t)data[off + 3];
+        size_t msg_len = read_u24_be(data + off + 1);
         const uint8_t *body;
         size_t p = 0;
         size_t exts_len;
@@ -134,7 +144,7 @@ static int inspect_handshake_extensions(const uint8_t *data, size_t len,
             if (p + sid_len + 2 > msg_len)
                 return 0;
             p += sid_len;
-            cs_len = ((size_t)body[p] << 8) | (size_t)body[p + 1];
+            cs_len = read_u16_be(body + p);
             p += 2;
             if (p + cs_len + 1 > msg_len)
                 return 0;
@@ -143,23 +153,21 @@ static int inspect_handshake_extensions(const uint8_t *data, size_t len,
             if (p + comp_len + 2 > msg_len)
                 return 0;
             p += comp_len;
-            exts_len = ((size_t)body[p] << 8) | (size_t)body[p + 1];
+            exts_len = read_u16_be(body + p);
             p += 2;
             if (p + exts_len != msg_len)
                 return 0;
 
             while (p + 4 <= msg_len) {
-                unsigned int ext_type = ((unsigned int)body[p] << 8)
-                                        | (unsigned int)body[p + 1];
-                size_t ext_len = ((size_t)body[p + 2] << 8)
-                                 | (size_t)body[p + 3];
+                unsigned int ext_type = read_u16_be(body + p);
+                size_t ext_len = read_u16_be(body + p + 2);
 
                 p += 4;
                 if (p + ext_len > msg_len)
                     return 0;
-                if (ext_type == TLSEXT_TYPE_quic_transport_parameters)
+                if (ext_type == ext_v1)
                     ctx->ch_has_0x39 = 1;
-                else if (ext_type == TLSEXT_TYPE_quic_transport_parameters_draft)
+                else if (ext_type == ext_draft)
                     ctx->ch_has_0xffa5 = 1;
                 p += ext_len;
             }
@@ -167,23 +175,21 @@ static int inspect_handshake_extensions(const uint8_t *data, size_t len,
             ctx->saw_ee = 1;
             if (msg_len < 2)
                 return 0;
-            exts_len = ((size_t)body[0] << 8) | (size_t)body[1];
+            exts_len = read_u16_be(body);
             p = 2;
             if (p + exts_len != msg_len)
                 return 0;
 
             while (p + 4 <= msg_len) {
-                unsigned int ext_type = ((unsigned int)body[p] << 8)
-                                        | (unsigned int)body[p + 1];
-                size_t ext_len = ((size_t)body[p + 2] << 8)
-                                 | (size_t)body[p + 3];
+                unsigned int ext_type = read_u16_be(body + p);
+                size_t ext_len = read_u16_be(body + p + 2);
 
                 p += 4;
                 if (p + ext_len > msg_len)
                     return 0;
-                if (ext_type == TLSEXT_TYPE_quic_transport_parameters)
+                if (ext_type == ext_v1)
                     ctx->ee_has_0x39 = 1;
-                else if (ext_type == TLSEXT_TYPE_quic_transport_parameters_draft)
+                else if (ext_type == ext_draft)
                     ctx->ee_has_0xffa5 = 1;
                 p += ext_len;
             }
@@ -205,6 +211,8 @@ static int mutate_handshake_flight(const uint8_t *in, size_t in_len,
 {
     uint8_t *buf;
     size_t off = 0;
+    unsigned int ext_v1 = TLSEXT_TYPE_quic_transport_parameters;
+    unsigned int ext_draft = TLSEXT_TYPE_quic_transport_parameters_draft;
 
     buf = OPENSSL_memdup(in, in_len);
     if (buf == NULL)
@@ -212,9 +220,7 @@ static int mutate_handshake_flight(const uint8_t *in, size_t in_len,
 
     while (off + 4 <= in_len) {
         uint8_t msg_type = buf[off];
-        size_t msg_len = ((size_t)buf[off + 1] << 16)
-                         | ((size_t)buf[off + 2] << 8)
-                         | (size_t)buf[off + 3];
+        size_t msg_len = read_u24_be(buf + off + 1);
         size_t exts_hdr_pos = 0;
         int target_msg = 0;
 
@@ -228,7 +234,7 @@ static int mutate_handshake_flight(const uint8_t *in, size_t in_len,
 
             sid_len = buf[p++];
             p += sid_len;
-            cs_len = ((size_t)buf[p] << 8) | (size_t)buf[p + 1];
+            cs_len = read_u16_be(buf + p);
             p += 2 + cs_len;
             comp_len = buf[p++];
             p += comp_len;
@@ -242,23 +248,19 @@ static int mutate_handshake_flight(const uint8_t *in, size_t in_len,
         }
 
         if (target_msg) {
-            size_t exts_len = ((size_t)buf[exts_hdr_pos] << 8)
-                              | (size_t)buf[exts_hdr_pos + 1];
+            size_t exts_len = read_u16_be(buf + exts_hdr_pos);
             size_t p = exts_hdr_pos + 2;
             size_t exts_end = p + exts_len;
 
             while (p + 4 <= exts_end) {
-                unsigned int ext_type = ((unsigned int)buf[p] << 8)
-                                        | (unsigned int)buf[p + 1];
-                size_t ext_len = ((size_t)buf[p + 2] << 8)
-                                 | (size_t)buf[p + 3];
+                unsigned int ext_type = read_u16_be(buf + p);
+                size_t ext_len = read_u16_be(buf + p + 2);
                 size_t total_ext = 4 + ext_len;
 
-                if (ext_type == TLSEXT_TYPE_quic_transport_parameters_draft
-                        || ext_type == TLSEXT_TYPE_quic_transport_parameters) {
+                if (ext_type == ext_draft || ext_type == ext_v1) {
                     if (mutate_mode == WIRE_MUTATE_REWRITE_EE_FFA5_TO_39) {
-                        buf[p] = (uint8_t)((TLSEXT_TYPE_quic_transport_parameters >> 8) & 0xff);
-                        buf[p + 1] = (uint8_t)(TLSEXT_TYPE_quic_transport_parameters & 0xff);
+                        buf[p] = (uint8_t)((ext_v1 >> 8) & 0xff);
+                        buf[p + 1] = (uint8_t)(ext_v1 & 0xff);
                         *out_buf = buf;
                         *out_len = in_len;
                         return 1;
@@ -268,7 +270,8 @@ static int mutate_handshake_flight(const uint8_t *in, size_t in_len,
 
                         memmove(buf + p, buf + p + total_ext,
                                 in_len - (p + total_ext));
-                        buf[exts_hdr_pos] = (uint8_t)((new_exts_len >> 8) & 0xff);
+                        buf[exts_hdr_pos] =
+                            (uint8_t)((new_exts_len >> 8) & 0xff);
                         buf[exts_hdr_pos + 1] = (uint8_t)(new_exts_len & 0xff);
                         buf[off + 1] = (uint8_t)((new_msg_len >> 16) & 0xff);
                         buf[off + 2] = (uint8_t)((new_msg_len >> 8) & 0xff);
@@ -294,7 +297,8 @@ static int unit_set_read_secret(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
                                 const SSL_CIPHER *cipher,
                                 const uint8_t *secret, size_t secret_len)
 {
-    struct wire_endpoint_ctx *ctx = (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
+    struct wire_endpoint_ctx *ctx =
+        (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
 
     (void)cipher;
     if (!TEST_ptr(ctx)
@@ -311,7 +315,8 @@ static int unit_set_write_secret(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
                                  const SSL_CIPHER *cipher,
                                  const uint8_t *secret, size_t secret_len)
 {
-    struct wire_endpoint_ctx *ctx = (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
+    struct wire_endpoint_ctx *ctx =
+        (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
 
     (void)cipher;
     if (!TEST_ptr(ctx)
@@ -327,7 +332,8 @@ static int unit_set_write_secret(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
 static int unit_add_handshake_data(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
                                    const uint8_t *data, size_t len)
 {
-    struct wire_endpoint_ctx *ctx = (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
+    struct wire_endpoint_ctx *ctx =
+        (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
     uint8_t *mut_buf = NULL;
     size_t mut_len = 0;
     int ok;
@@ -358,7 +364,8 @@ static int unit_flush_flight(SSL *ssl)
 
 static int unit_send_alert(SSL *ssl, OSSL_ENCRYPTION_LEVEL level, uint8_t alert)
 {
-    struct wire_endpoint_ctx *ctx = (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
+    struct wire_endpoint_ctx *ctx =
+        (struct wire_endpoint_ctx *)SSL_get_app_data(ssl);
 
     (void)level;
     if (ctx != NULL && alert != SSL_AD_CLOSE_NOTIFY) {
@@ -444,22 +451,26 @@ static int test_macro_and_internal_state(void)
                                                         sizeof(params)))
             || !TEST_true(SSL_set_quic_method(ssl, &unit_quic_method))
             || !TEST_ptr(sc->qtls)
-            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls), 1))
+            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls),
+                            1))
         goto end;
 
     /* Toggle 1 -> 0 -> non-one nonzero value (e.g. 42 -> 1) */
     SSL_set_quic_use_legacy_codepoint(ssl, 0);
     if (!TEST_int_eq(sc->quic_use_legacy_codepoint, 0)
-            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls), 0))
+            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls),
+                            0))
         goto end;
 
     SSL_set_quic_use_legacy_codepoint(ssl, 42);
     if (!TEST_int_eq(sc->quic_use_legacy_codepoint, 1)
-            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls), 1))
+            || !TEST_int_eq(ossl_quic_tls_is_using_legacy_codepoint(sc->qtls),
+                            1))
         goto end;
 
     if (!TEST_true(SSL_clear(ssl))
-            || !TEST_int_eq(ossl_quic_tls_got_peer_transport_params(sc->qtls), 0))
+            || !TEST_int_eq(ossl_quic_tls_got_peer_transport_params(sc->qtls),
+                            0))
         goto end;
 
     testresult = 1;
@@ -487,7 +498,8 @@ static int disp_crypto_send_cb(SSL *s, const unsigned char *buf, size_t buf_len,
         ctx->saw_ext_0xffa5 = 1;
 
     if (peer->buf_len + buf_len > peer->buf_cap) {
-        size_t new_cap = (peer->buf_cap == 0 ? 4096 : peer->buf_cap * 2) + buf_len;
+        size_t base_cap = peer->buf_cap == 0 ? 4096 : peer->buf_cap * 2;
+        size_t new_cap = base_cap + buf_len;
         unsigned char *nb = OPENSSL_realloc(peer->buf, new_cap);
 
         if (nb == NULL)
@@ -577,10 +589,10 @@ static int disp_alert_cb(SSL *s, unsigned char alert_code, void *arg)
 /*
  * Test 2 (idx 0..5): Call-order independence & wire-level codepoint check.
  *   0: Default (use_legacy not called) -> wire carries 0x0039, not 0xffa5
- *   1: SSL_set_quic_method -> SSL_set_quic_use_legacy_codepoint(1) -> set_params
- *   2: SSL_set_quic_use_legacy_codepoint(1) -> set_params -> SSL_set_quic_method
- *   3: SSL_set_quic_method -> set_params -> SSL_set_quic_use_legacy_codepoint(1)
- *   4: Toggle SSL_set_quic_use_legacy_codepoint(1) then (0) -> wire carries 0x0039
+ *   1: SSL_set_quic_method -> SSL_set_quic_use_legacy_codepoint(1) -> params
+ *   2: SSL_set_quic_use_legacy_codepoint(1) -> params -> SSL_set_quic_method
+ *   3: SSL_set_quic_method -> params -> SSL_set_quic_use_legacy_codepoint(1)
+ *   4: Toggle SSL_set_quic_use_legacy_codepoint(1) then (0) -> wire is 0x0039
  *   5: OpenSSL 3.5 SSL_set_quic_tls_cbs + SSL_set_quic_use_legacy_codepoint(1)
  */
 static int test_legacy_codepoint_call_orders(int idx)
@@ -591,10 +603,14 @@ static int test_legacy_codepoint_call_orders(int idx)
     struct wire_endpoint_ctx sctx_wire, cctx_wire;
     struct ossl_dispatch_endpoint_ctx sdisp, cdisp;
     const unsigned char cparams[] = { 0x04, 0x04, 0x80, 0x04, 0x00, 0x00 };
-    const unsigned char sparams[] = { 0x01, 0x02, 0x67, 0x10, 0x04, 0x02, 0x41, 0x00 };
+    const unsigned char sparams[] = {
+        0x01, 0x02, 0x67, 0x10, 0x04, 0x02, 0x41, 0x00
+    };
     const uint8_t *peer_tp = NULL;
     size_t peer_tp_len = 0;
     int expect_legacy = (idx == 1 || idx == 2 || idx == 3 || idx == 5);
+    const unsigned char *alpn;
+    unsigned int alpn_len;
 
     memset(&sctx_wire, 0, sizeof(sctx_wire));
     memset(&cctx_wire, 0, sizeof(cctx_wire));
@@ -606,8 +622,9 @@ static int test_legacy_codepoint_call_orders(int idx)
                                        &sctx, &cctx, cert, privkey)))
         goto end;
 
-    SSL_CTX_set_alpn_select_cb(sctx, select_alpn_cb,
-                               (void *)(expect_legacy ? alpn_h3_29 : alpn_h3));
+    alpn = expect_legacy ? alpn_h3_29 : alpn_h3;
+    alpn_len = expect_legacy ? sizeof(alpn_h3_29) : sizeof(alpn_h3);
+    SSL_CTX_set_alpn_select_cb(sctx, select_alpn_cb, (void *)alpn);
 
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
                                       NULL, NULL)))
@@ -616,19 +633,23 @@ static int test_legacy_codepoint_call_orders(int idx)
     SSL_set_bio(serverssl, NULL, NULL);
     SSL_set_bio(clientssl, NULL, NULL);
 
-    if (SSL_set_alpn_protos(clientssl,
-                            expect_legacy ? alpn_h3_29 : alpn_h3,
-                            expect_legacy ? sizeof(alpn_h3_29) : sizeof(alpn_h3)) != 0)
+    if (SSL_set_alpn_protos(clientssl, alpn, alpn_len) != 0)
         goto end;
 
     if (idx == 5) {
         const OSSL_DISPATCH qtdis[] = {
-            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_SEND, (void (*)(void))disp_crypto_send_cb },
-            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RECV_RCD, (void (*)(void))disp_crypto_recv_rcd_cb },
-            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RELEASE_RCD, (void (*)(void))disp_crypto_release_rcd_cb },
-            { OSSL_FUNC_SSL_QUIC_TLS_YIELD_SECRET, (void (*)(void))disp_yield_secret_cb },
-            { OSSL_FUNC_SSL_QUIC_TLS_GOT_TRANSPORT_PARAMS, (void (*)(void))disp_got_tp_cb },
-            { OSSL_FUNC_SSL_QUIC_TLS_ALERT, (void (*)(void))disp_alert_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_SEND,
+              (void (*)(void))disp_crypto_send_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RECV_RCD,
+              (void (*)(void))disp_crypto_recv_rcd_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_CRYPTO_RELEASE_RCD,
+              (void (*)(void))disp_crypto_release_rcd_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_YIELD_SECRET,
+              (void (*)(void))disp_yield_secret_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_GOT_TRANSPORT_PARAMS,
+              (void (*)(void))disp_got_tp_cb },
+            { OSSL_FUNC_SSL_QUIC_TLS_ALERT,
+              (void (*)(void))disp_alert_cb },
             { 0, NULL }
         };
 
@@ -644,9 +665,9 @@ static int test_legacy_codepoint_call_orders(int idx)
 
         if (!TEST_true(SSL_set_quic_tls_transport_params(clientssl, cparams,
                                                          sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_tls_transport_params(serverssl, sparams,
-                                                                sizeof(sparams)))
-                || !TEST_true(drive_quic_handshake(serverssl, clientssl)))
+            || !TEST_true(SSL_set_quic_tls_transport_params(serverssl, sparams,
+                                                            sizeof(sparams)))
+            || !TEST_true(drive_quic_handshake(serverssl, clientssl)))
             goto end;
 
         if (!TEST_int_eq(cdisp.saw_ext_0xffa5, 1)
@@ -672,49 +693,65 @@ static int test_legacy_codepoint_call_orders(int idx)
     switch (idx) {
     case 0:
         if (!TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+                || !TEST_true(SSL_set_quic_method(serverssl,
+                                                  &unit_quic_method))
+                || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                            sizeof(cparams)))
+                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                            sizeof(sparams))))
             goto end;
         break;
     case 1:
         if (!TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method)))
+                || !TEST_true(SSL_set_quic_method(serverssl,
+                                                  &unit_quic_method)))
             goto end;
         SSL_set_quic_use_legacy_codepoint(clientssl, 1);
         SSL_set_quic_use_legacy_codepoint(serverssl, 1);
-        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                     sizeof(cparams)))
+                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                            sizeof(sparams))))
             goto end;
         break;
     case 2:
         SSL_set_quic_use_legacy_codepoint(clientssl, 1);
         SSL_set_quic_use_legacy_codepoint(serverssl, 1);
-        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams)))
-                || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method)))
+        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                     sizeof(cparams)))
+                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                            sizeof(sparams)))
+                || !TEST_true(SSL_set_quic_method(clientssl,
+                                                  &unit_quic_method))
+                || !TEST_true(SSL_set_quic_method(serverssl,
+                                                  &unit_quic_method)))
             goto end;
         break;
     case 3:
         if (!TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+                || !TEST_true(SSL_set_quic_method(serverssl,
+                                                  &unit_quic_method))
+                || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                            sizeof(cparams)))
+                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                            sizeof(sparams))))
             goto end;
         SSL_set_quic_use_legacy_codepoint(clientssl, 1);
         SSL_set_quic_use_legacy_codepoint(serverssl, 1);
         break;
     case 4:
         if (!TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method)))
+                || !TEST_true(SSL_set_quic_method(serverssl,
+                                                  &unit_quic_method)))
             goto end;
         SSL_set_quic_use_legacy_codepoint(clientssl, 1);
         SSL_set_quic_use_legacy_codepoint(serverssl, 1);
         SSL_set_quic_use_legacy_codepoint(clientssl, 0);
         SSL_set_quic_use_legacy_codepoint(serverssl, 0);
-        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+        if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                     sizeof(cparams)))
+                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                            sizeof(sparams))))
             goto end;
         break;
     default:
@@ -724,7 +761,7 @@ static int test_legacy_codepoint_call_orders(int idx)
     if (!TEST_true(drive_quic_handshake(serverssl, clientssl)))
         goto end;
 
-    /* Verify exact wire extension codepoints in ClientHello and EncryptedExtensions */
+    /* Verify wire extension codepoints in ClientHello & EncryptedExtensions */
     if (!TEST_int_eq(cctx_wire.saw_ch, 1)
             || !TEST_int_eq(sctx_wire.saw_ee, 1)
             || !TEST_int_eq(cctx_wire.ch_has_0xffa5, expect_legacy ? 1 : 0)
@@ -758,12 +795,12 @@ static int dynamic_ch_cb(SSL *s, int *al, void *arg)
 {
     const unsigned char *ext_data = NULL;
     size_t ext_len = 0;
+    unsigned int draft_ext = TLSEXT_TYPE_quic_transport_parameters_draft;
 
     (void)al;
     (void)arg;
     /* Dynamically detect 0xffa5 in ClientHello and switch to legacy mode */
-    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_quic_transport_parameters_draft,
-                                  &ext_data, &ext_len) == 1) {
+    if (SSL_client_hello_get0_ext(s, draft_ext, &ext_data, &ext_len) == 1) {
         SSL_set_quic_use_legacy_codepoint(s, 1);
         if (!SSL_set_quic_transport_params(s, dyn_sparams, sizeof(dyn_sparams)))
             return SSL_CLIENT_HELLO_ERROR;
@@ -774,8 +811,8 @@ static int dynamic_ch_cb(SSL *s, int *al, void *arg)
 /*
  * Test 3 (idx 0..1):
  *   0: Generic TLS_method() where SSL_set_quic_method & legacy codepoint are
- *      configured BEFORE SSL_set_accept_state / SSL_set_connect_state (Tengine/Nginx pattern).
- *   1: Server dynamically enables legacy codepoint & transport params inside client_hello_cb.
+ *      set BEFORE SSL_set_accept_state / SSL_set_connect_state (Tengine/Nginx).
+ *   1: Server dynamically enables legacy codepoint inside client_hello_cb.
  */
 static int test_generic_tls_method_and_dynamic_cb(int idx)
 {
@@ -796,7 +833,8 @@ static int test_generic_tls_method_and_dynamic_cb(int idx)
     if (!TEST_ptr(sctx) || !TEST_ptr(cctx))
         goto end;
 
-    if (!TEST_int_eq(SSL_CTX_use_certificate_file(sctx, cert, SSL_FILETYPE_PEM), 1)
+    if (!TEST_int_eq(SSL_CTX_use_certificate_file(sctx, cert,
+                                                  SSL_FILETYPE_PEM), 1)
             || !TEST_int_eq(SSL_CTX_use_PrivateKey_file(sctx, privkey,
                                                         SSL_FILETYPE_PEM), 1)
             || !TEST_int_eq(SSL_CTX_check_private_key(sctx), 1))
@@ -811,7 +849,7 @@ static int test_generic_tls_method_and_dynamic_cb(int idx)
     if (!TEST_ptr(serverssl) || !TEST_ptr(clientssl))
         goto end;
 
-    /* Configure QUIC method BEFORE SSL_set_accept_state / SSL_set_connect_state */
+    /* Set QUIC method BEFORE SSL_set_accept_state / SSL_set_connect_state */
     if (!TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
             || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method)))
         goto end;
@@ -854,7 +892,8 @@ static int test_generic_tls_method_and_dynamic_cb(int idx)
         if (!TEST_mem_eq(peer_tp, peer_tp_len, sparams, sizeof(sparams)))
             goto end;
     } else {
-        if (!TEST_mem_eq(peer_tp, peer_tp_len, dyn_sparams, sizeof(dyn_sparams)))
+        if (!TEST_mem_eq(peer_tp, peer_tp_len, dyn_sparams,
+                         sizeof(dyn_sparams)))
             goto end;
     }
 
@@ -869,11 +908,11 @@ end:
 
 /*
  * Test 4 (idx 0..4): Codepoint mismatch & protocol violation negative tests.
- *   0: Client 0xffa5 (legacy=1), Server 0x0039 (legacy=0) -> Server SSL_AD_MISSING_EXTENSION
- *   1: Client 0x0039 (legacy=0), Server 0xffa5 (legacy=1) -> Server SSL_AD_MISSING_EXTENSION
+ *   0: Client 0xffa5, Server 0x0039 -> Server SSL_AD_MISSING_EXTENSION
+ *   1: Client 0x0039, Server 0xffa5 -> Server SSL_AD_MISSING_EXTENSION
  *   2: Client 0xffa5 stripped on wire -> Server SSL_AD_MISSING_EXTENSION
- *   3: Server 0xffa5 stripped from EncryptedExtensions -> Client SSL_AD_MISSING_EXTENSION
- *   4: Server 0xffa5 rewritten to 0x0039 in EncryptedExtensions -> Client TLS1_AD_UNSUPPORTED_EXTENSION
+ *   3: Server 0xffa5 stripped from EE -> Client SSL_AD_MISSING_EXTENSION
+ *   4: Server 0xffa5 rewritten to 0x39 -> Client TLS1_AD_UNSUPPORTED_EXTENSION
  */
 static int test_codepoint_mismatch_and_faults(int idx)
 {
@@ -908,8 +947,10 @@ static int test_codepoint_mismatch_and_faults(int idx)
 
     if (!TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
             || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-            || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+            || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                        sizeof(cparams)))
+            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                        sizeof(sparams))))
         goto end;
 
     switch (idx) {
@@ -994,6 +1035,95 @@ static int unit_sni_switch_ctx_cb(SSL *s, int *al, void *arg)
     return SSL_TLSEXT_ERR_OK;
 }
 
+static int check_h3_29_0rtt_resumed_conn(SSL_CTX *sctx, SSL_CTX *cctx,
+                                         SSL_SESSION *sess,
+                                         const unsigned char *cparams,
+                                         size_t cparams_len,
+                                         const unsigned char *sparams,
+                                         size_t sparams_len,
+                                         const unsigned char *early_ctx,
+                                         size_t early_ctx_len)
+{
+    int ok = 0, lvl;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    struct wire_endpoint_ctx sctx_wire, cctx_wire;
+
+    memset(&sctx_wire, 0, sizeof(sctx_wire));
+    memset(&cctx_wire, 0, sizeof(cctx_wire));
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                                      NULL, NULL))
+            || !TEST_true(SSL_set_session(clientssl, sess)))
+        goto end;
+
+    SSL_set_bio(serverssl, NULL, NULL);
+    SSL_set_bio(clientssl, NULL, NULL);
+    if (SSL_set_alpn_protos(clientssl, alpn_h3_29, sizeof(alpn_h3_29)) != 0)
+        goto end;
+
+    SSL_set_quic_use_legacy_codepoint(serverssl, 1);
+    SSL_set_quic_use_legacy_codepoint(clientssl, 1);
+
+    if (!TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
+            || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
+            || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                        cparams_len))
+            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                        sparams_len))
+            || !TEST_true(SSL_set_quic_early_data_context(serverssl, early_ctx,
+                                                          early_ctx_len)))
+        goto end;
+
+    SSL_set_quic_early_data_enabled(clientssl, 1);
+    SSL_set_quic_early_data_enabled(serverssl, 1);
+
+    sctx_wire.peer = clientssl;
+    cctx_wire.peer = serverssl;
+    if (!TEST_true(SSL_set_app_data(serverssl, &sctx_wire))
+            || !TEST_true(SSL_set_app_data(clientssl, &cctx_wire)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_connect(clientssl), -1)
+            || !TEST_int_eq(SSL_accept(serverssl), -1)
+            || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+                            SSL_EARLY_DATA_ACCEPTED)
+            || !TEST_int_eq(SSL_quic_write_level(clientssl),
+                            ssl_encryption_early_data)
+            || !TEST_true(drive_quic_handshake(serverssl, clientssl))
+            || !TEST_int_eq(SSL_session_reused(clientssl), 1))
+        goto end;
+
+    /* Verify 0-RTT early_data, handshake, and application secrets match */
+    lvl = ssl_encryption_early_data;
+    if (!TEST_size_t_gt(cctx_wire.wsecret_len[lvl], 0)
+            || !TEST_mem_eq(cctx_wire.wsecret[lvl], cctx_wire.wsecret_len[lvl],
+                            sctx_wire.rsecret[lvl], sctx_wire.rsecret_len[lvl]))
+        goto end;
+
+    for (lvl = ssl_encryption_handshake;
+         lvl <= ssl_encryption_application; lvl++) {
+        if (!TEST_mem_eq(sctx_wire.wsecret[lvl], sctx_wire.wsecret_len[lvl],
+                         cctx_wire.rsecret[lvl], cctx_wire.rsecret_len[lvl])
+                || !TEST_mem_eq(cctx_wire.wsecret[lvl],
+                                cctx_wire.wsecret_len[lvl],
+                                sctx_wire.rsecret[lvl],
+                                sctx_wire.rsecret_len[lvl]))
+            goto end;
+    }
+
+    if (!TEST_int_eq(cctx_wire.ch_has_0xffa5, 1)
+            || !TEST_int_eq(cctx_wire.ch_has_0x39, 0)
+            || !TEST_int_eq(sctx_wire.ee_has_0xffa5, 1)
+            || !TEST_int_eq(sctx_wire.ee_has_0x39, 0))
+        goto end;
+
+    ok = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    return ok;
+}
+
 /*
  * Test 5 (idx 0..2): Advanced TLS 1.3 handshake flows with 0xffa5:
  *   0: SNI SSL_set_SSL_CTX switch preserving 0xffa5 custom_ext & flags
@@ -1012,12 +1142,11 @@ static int test_h3_29_sni_hrr_and_0rtt(int idx)
     const unsigned char early_ctx[] = "h3-29-early-ctx";
     const uint8_t *peer_tp = NULL;
     size_t peer_tp_len = 0;
-    int lvl;
 
-#ifdef OPENSSL_NO_EC
+# ifdef OPENSSL_NO_EC
     if (idx == 1)
         return TEST_skip("EC disabled; skipping EC group HRR test");
-#endif
+# endif
 
     memset(&sctx_wire, 0, sizeof(sctx_wire));
     memset(&cctx_wire, 0, sizeof(cctx_wire));
@@ -1036,10 +1165,8 @@ static int test_h3_29_sni_hrr_and_0rtt(int idx)
                                            &sctx2, NULL, cert, privkey)))
             goto end;
         SSL_CTX_set_alpn_select_cb(sctx2, select_alpn_cb, (void *)alpn_h3_29);
-        if (!TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
-                                                              unit_sni_switch_ctx_cb))
-                || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, sctx2)))
-            goto end;
+        SSL_CTX_set_tlsext_servername_callback(sctx, unit_sni_switch_ctx_cb);
+        SSL_CTX_set_tlsext_servername_arg(sctx, sctx2);
     } else if (idx == 2) {
         if (!TEST_true(SSL_CTX_set_max_early_data(sctx, 0xffffffffu))
                 || !TEST_true(SSL_CTX_set_max_early_data(cctx, 0xffffffffu)))
@@ -1060,14 +1187,14 @@ static int test_h3_29_sni_hrr_and_0rtt(int idx)
         if (!TEST_true(SSL_set_tlsext_host_name(clientssl, "quic.tongsuo.net")))
             goto end;
     }
-#ifndef OPENSSL_NO_EC
+# ifndef OPENSSL_NO_EC
     if (idx == 1) {
-        /* Force HRR: client sends X25519/P-256 key share first, server requires P-384 */
+        /* Force HRR: client offers P-256 key share first, server wants P-384 */
         if (!TEST_true(SSL_set1_groups_list(clientssl, "P-256:P-384"))
                 || !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
             goto end;
     }
-#endif
+# endif
 
     if (!TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
             || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method)))
@@ -1076,8 +1203,10 @@ static int test_h3_29_sni_hrr_and_0rtt(int idx)
     SSL_set_quic_use_legacy_codepoint(serverssl, 1);
     SSL_set_quic_use_legacy_codepoint(clientssl, 1);
 
-    if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams, sizeof(cparams)))
-            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams, sizeof(sparams))))
+    if (!TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
+                                                 sizeof(cparams)))
+            || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
+                                                        sizeof(sparams))))
         goto end;
 
     if (idx == 2
@@ -1124,74 +1253,11 @@ static int test_h3_29_sni_hrr_and_0rtt(int idx)
         SSL_free(serverssl);
         SSL_free(clientssl);
         serverssl = clientssl = NULL;
-        memset(&sctx_wire, 0, sizeof(sctx_wire));
-        memset(&cctx_wire, 0, sizeof(cctx_wire));
 
-        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
-                                          NULL, NULL))
-                || !TEST_true(SSL_set_session(clientssl, sess)))
-            goto end;
-
-        SSL_set_bio(serverssl, NULL, NULL);
-        SSL_set_bio(clientssl, NULL, NULL);
-        if (SSL_set_alpn_protos(clientssl, alpn_h3_29, sizeof(alpn_h3_29)) != 0)
-            goto end;
-
-        SSL_set_quic_use_legacy_codepoint(serverssl, 1);
-        SSL_set_quic_use_legacy_codepoint(clientssl, 1);
-
-        if (!TEST_true(SSL_set_quic_method(serverssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_method(clientssl, &unit_quic_method))
-                || !TEST_true(SSL_set_quic_transport_params(clientssl, cparams,
-                                                             sizeof(cparams)))
-                || !TEST_true(SSL_set_quic_transport_params(serverssl, sparams,
-                                                             sizeof(sparams)))
-                || !TEST_true(SSL_set_quic_early_data_context(serverssl, early_ctx,
-                                                              sizeof(early_ctx))))
-            goto end;
-
-        SSL_set_quic_early_data_enabled(clientssl, 1);
-        SSL_set_quic_early_data_enabled(serverssl, 1);
-
-        sctx_wire.peer = clientssl;
-        cctx_wire.peer = serverssl;
-        if (!TEST_true(SSL_set_app_data(serverssl, &sctx_wire))
-                || !TEST_true(SSL_set_app_data(clientssl, &cctx_wire)))
-            goto end;
-
-        if (!TEST_int_eq(SSL_connect(clientssl), -1)
-                || !TEST_int_eq(SSL_accept(serverssl), -1)
-                || !TEST_int_eq(SSL_get_early_data_status(serverssl),
-                                SSL_EARLY_DATA_ACCEPTED)
-                || !TEST_int_eq(SSL_quic_write_level(clientssl),
-                                ssl_encryption_early_data)
-                || !TEST_true(drive_quic_handshake(serverssl, clientssl))
-                || !TEST_int_eq(SSL_session_reused(clientssl), 1))
-            goto end;
-
-        /* Verify 0-RTT early_data, handshake, and application secrets all match */
-        if (!TEST_size_t_gt(cctx_wire.wsecret_len[ssl_encryption_early_data], 0)
-                || !TEST_mem_eq(cctx_wire.wsecret[ssl_encryption_early_data],
-                                cctx_wire.wsecret_len[ssl_encryption_early_data],
-                                sctx_wire.rsecret[ssl_encryption_early_data],
-                                sctx_wire.rsecret_len[ssl_encryption_early_data]))
-            goto end;
-
-        for (lvl = ssl_encryption_handshake;
-             lvl <= ssl_encryption_application; lvl++) {
-            if (!TEST_mem_eq(sctx_wire.wsecret[lvl], sctx_wire.wsecret_len[lvl],
-                             cctx_wire.rsecret[lvl], cctx_wire.rsecret_len[lvl])
-                    || !TEST_mem_eq(cctx_wire.wsecret[lvl],
-                                    cctx_wire.wsecret_len[lvl],
-                                    sctx_wire.rsecret[lvl],
-                                    sctx_wire.rsecret_len[lvl]))
-                goto end;
-        }
-
-        if (!TEST_int_eq(cctx_wire.ch_has_0xffa5, 1)
-                || !TEST_int_eq(cctx_wire.ch_has_0x39, 0)
-                || !TEST_int_eq(sctx_wire.ee_has_0xffa5, 1)
-                || !TEST_int_eq(sctx_wire.ee_has_0x39, 0))
+        if (!check_h3_29_0rtt_resumed_conn(sctx, cctx, sess,
+                                           cparams, sizeof(cparams),
+                                           sparams, sizeof(sparams),
+                                           early_ctx, sizeof(early_ctx)))
             goto end;
     }
 

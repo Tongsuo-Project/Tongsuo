@@ -629,9 +629,9 @@ int tls_collect_extensions(SSL_CONNECTION *s, PACKET *packet,
         custom_ext_init(&s->cert->custext);
 
     if (SSL_IS_QUIC_HANDSHAKE(s)
-            && !SSL_IS_QUIC_INT_HANDSHAKE(s)
-            && (context & (SSL_EXT_CLIENT_HELLO
-                           | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS)) != 0)
+        && !SSL_IS_QUIC_INT_HANDSHAKE(s)
+        && (context & (SSL_EXT_CLIENT_HELLO
+                       | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS)) != 0)
         ossl_quic_tls_clear_peer_transport_params(s->qtls);
 
     num_exts = OSSL_NELEM(ext_defs) + (exts != NULL ? exts->meths_count : 0);
@@ -825,10 +825,10 @@ int tls_parse_all_extensions(SSL_CONNECTION *s, int context,
         }
 
         if (SSL_IS_QUIC_HANDSHAKE(s)
-                && !SSL_IS_QUIC_INT_HANDSHAKE(s)
-                && (context & (SSL_EXT_CLIENT_HELLO
-                               | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS)) != 0
-                && !ossl_quic_tls_got_peer_transport_params(s->qtls)) {
+            && !SSL_IS_QUIC_INT_HANDSHAKE(s)
+            && (context & (SSL_EXT_CLIENT_HELLO
+                           | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS)) != 0
+            && !ossl_quic_tls_got_peer_transport_params(s->qtls)) {
             SSLfatal(s, SSL_AD_MISSING_EXTENSION, SSL_R_BAD_EXTENSION);
             return 0;
         }

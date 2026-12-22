@@ -603,8 +603,8 @@ static const OSSL_RECORD_METHOD quic_tls_record_method = {
 static unsigned int expected_transport_params_ext(const QUIC_TLS *qtls)
 {
     return (!qtls->args.ossl_quic && qtls->use_legacy_codepoint)
-           ? TLSEXT_TYPE_quic_transport_parameters_draft
-           : TLSEXT_TYPE_quic_transport_parameters;
+        ? TLSEXT_TYPE_quic_transport_parameters_draft
+        : TLSEXT_TYPE_quic_transport_parameters;
 }
 
 static int add_transport_params_cb(SSL *s, unsigned int ext_type,
@@ -642,12 +642,12 @@ static int parse_transport_params_cb(SSL *s, unsigned int ext_type,
                                      int *al, void *parse_arg)
 {
     QUIC_TLS *qtls = parse_arg;
+    void *cb_arg = qtls->args.got_transport_params_cb_arg;
 
     if (ext_type != expected_transport_params_ext(qtls))
         return 1;
 
-    if (!qtls->args.got_transport_params_cb(in, inlen,
-                                            qtls->args.got_transport_params_cb_arg))
+    if (!qtls->args.got_transport_params_cb(in, inlen, cb_arg))
         return 0;
 
     qtls->got_peer_transport_params = 1;
@@ -738,11 +738,12 @@ int ossl_quic_tls_configure(QUIC_TLS *qtls)
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(qtls->args.s);
     BIO *nullbio;
     ENDPOINT role = qtls->args.ossl_quic
-                    ? (qtls->args.is_server ? ENDPOINT_SERVER : ENDPOINT_CLIENT)
-                    : ENDPOINT_BOTH;
+        ? (qtls->args.is_server ? ENDPOINT_SERVER : ENDPOINT_CLIENT)
+        : ENDPOINT_BOTH;
     unsigned int ext_ctx = SSL_EXT_TLS1_3_ONLY
-                           | SSL_EXT_CLIENT_HELLO
-                           | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS;
+        | SSL_EXT_CLIENT_HELLO
+        | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS;
+    unsigned int draft_ext = TLSEXT_TYPE_quic_transport_parameters_draft;
 
     if (sc == NULL || !SSL_set_min_proto_version(qtls->args.s, TLS1_3_VERSION))
         return RAISE_INTERNAL_ERROR(qtls);
@@ -770,8 +771,7 @@ int ossl_quic_tls_configure(QUIC_TLS *qtls)
 
     if (!qtls->args.ossl_quic
         && !ossl_tls_add_custom_ext_intern(NULL, &sc->cert->custext, role,
-                                           TLSEXT_TYPE_quic_transport_parameters_draft,
-                                           ext_ctx,
+                                           draft_ext, ext_ctx,
                                            add_transport_params_cb,
                                            free_transport_params_cb, qtls,
                                            parse_transport_params_cb, qtls))

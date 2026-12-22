@@ -288,11 +288,12 @@ int SSL_set_quic_method(SSL *s, const SSL_QUIC_METHOD *quic_api_method)
 
     sc->quic_api_method = quic_api_method;
 
-    if (sc->quic_api_method_transport_params != NULL
-        && !SSL_set_quic_tls_transport_params(s,
-                                              sc->quic_api_method_transport_params,
-                                              sc->quic_api_method_transport_params_len)) {
-        return 0;
+    if (sc->quic_api_method_transport_params != NULL) {
+        const uint8_t *params = sc->quic_api_method_transport_params;
+        size_t params_len = sc->quic_api_method_transport_params_len;
+
+        if (!SSL_set_quic_tls_transport_params(s, params, params_len))
+            return 0;
     }
 
     return 1;
@@ -505,8 +506,7 @@ int SSL_set_quic_transport_params(SSL *ssl, const uint8_t *params,
     if (sc->qtls == NULL)
         return 1;
 
-    return SSL_set_quic_tls_transport_params(ssl, sc->quic_api_method_transport_params,
-                                             sc->quic_api_method_transport_params_len);
+    return SSL_set_quic_tls_transport_params(ssl, tmp, params_len);
 }
 
 void SSL_get_peer_quic_transport_params(const SSL *ssl, const uint8_t **out_params, 

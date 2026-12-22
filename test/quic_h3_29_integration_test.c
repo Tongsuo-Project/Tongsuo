@@ -19,7 +19,7 @@
  *   - Concurrent dual-stack (h3-29 + h3) multiplexing on a single gateway
  *   - h3-29 0-RTT session resumption with encrypted 0-RTT STREAM payload
  *   - Cross-version codepoint mismatch defense (CONNECTION_CLOSE 0x016d)
- *   - Verified over both in-memory datagram queues and real 127.0.0.1 UDP sockets
+ *   - Verified over in-memory datagram queues and real 127.0.0.1 UDP sockets
  */
 
 #include <string.h>
@@ -243,7 +243,8 @@ static size_t build_transport_params(uint8_t *out, int is_server,
     off += quic_encode_tp_varint(out + off, QUIC_TP_MAX_IDLE_TO, 30000);
     off += quic_encode_tp_varint(out + off, QUIC_TP_INIT_MAX_DATA, max_data);
     off += quic_encode_tp_varint(out + off, QUIC_TP_INIT_MAX_SDATA, 65536);
-    off += quic_encode_tp_varint(out + off, QUIC_TP_INIT_MAX_SBIDI, max_streams);
+    off += quic_encode_tp_varint(out + off, QUIC_TP_INIT_MAX_SBIDI,
+                                 max_streams);
     return off;
 }
 
@@ -424,7 +425,7 @@ static int derive_initial_secrets(struct quic_node *node,
                                   const uint8_t *client_dcid)
 {
     const uint8_t *salt = (node->version == QUIC_VER_DRAFT29)
-                          ? quic_draft29_salt : quic_v1_salt;
+        ? quic_draft29_salt : quic_v1_salt;
     uint8_t init_sec[32];
     uint8_t cli_in[32], srv_in[32];
 
@@ -441,19 +442,20 @@ static int derive_initial_secrets(struct quic_node *node,
         return setup_aead_from_secret(&node->rsec[ssl_encryption_initial],
                                       "AES-128-GCM", "SHA256", 16,
                                       cli_in, sizeof(cli_in))
-               && setup_aead_from_secret(&node->wsec[ssl_encryption_initial],
-                                         "AES-128-GCM", "SHA256", 16,
-                                         srv_in, sizeof(srv_in));
+            && setup_aead_from_secret(&node->wsec[ssl_encryption_initial],
+                                      "AES-128-GCM", "SHA256", 16,
+                                      srv_in, sizeof(srv_in));
     }
     return setup_aead_from_secret(&node->wsec[ssl_encryption_initial],
                                   "AES-128-GCM", "SHA256", 16,
                                   cli_in, sizeof(cli_in))
-           && setup_aead_from_secret(&node->rsec[ssl_encryption_initial],
-                                     "AES-128-GCM", "SHA256", 16,
-                                     srv_in, sizeof(srv_in));
+        && setup_aead_from_secret(&node->rsec[ssl_encryption_initial],
+                                  "AES-128-GCM", "SHA256", 16,
+                                  srv_in, sizeof(srv_in));
 }
 
-static void make_quic_nonce(uint8_t nonce[12], const uint8_t iv[12], uint64_t pn)
+static void make_quic_nonce(uint8_t nonce[12], const uint8_t iv[12],
+                            uint64_t pn)
 {
     int i;
 
@@ -802,7 +804,10 @@ static int node_send_frame(struct quic_node *node, OSSL_ENCRYPTION_LEVEL level,
     pn = sec->pn++;
 
     if (pkt_type != QUIC_PKT_1RTT) {
-        /* Long Header: 1|1|type(2)|0011 (4-byte PN), Version(4), DCID, SCID, [Token], Len, PN */
+        /*
+         * Long Header: 1|1|type(2)|0011 (4-byte PN), Version(4),
+         * DCID, SCID, [Token], Len, PN
+         */
         pkt[hdr_len++] = (uint8_t)(0xc3 | ((pkt_type & 0x03) << 4));
         pkt[hdr_len++] = (uint8_t)((node->version >> 24) & 0xff);
         pkt[hdr_len++] = (uint8_t)((node->version >> 16) & 0xff);
@@ -874,17 +879,23 @@ static int node_send_conn_close(struct quic_node *node,
     return node_send_frame(node, level, frame, off);
 }
 
+static uint32_t read_u32_be(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
+        | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
 /* Peek QUIC packet version & DCID so gateway can instantiate per-version SSL */
 static int gateway_peek_initial(const uint8_t *pkt, size_t pkt_len,
-                                uint32_t *ver_out, uint8_t dcid_out[QUIC_CID_LEN],
+                                uint32_t *ver_out,
+                                uint8_t dcid_out[QUIC_CID_LEN],
                                 uint8_t scid_out[QUIC_CID_LEN])
 {
     if (pkt_len < 1 + 4 + 1 + QUIC_CID_LEN + 1 + QUIC_CID_LEN)
         return 0;
     if ((pkt[0] & 0x80) == 0)
         return 0;
-    *ver_out = ((uint32_t)pkt[1] << 24) | ((uint32_t)pkt[2] << 16)
-               | ((uint32_t)pkt[3] << 8) | (uint32_t)pkt[4];
+    *ver_out = read_u32_be(pkt + 1);
     if (pkt[5] != QUIC_CID_LEN || pkt[6 + QUIC_CID_LEN] != QUIC_CID_LEN)
         return 0;
     memcpy(dcid_out, pkt + 6, QUIC_CID_LEN);
@@ -915,8 +926,7 @@ static int node_process_packet(struct quic_node *node,
 
         pkt_type = (uint8_t)((pkt[0] >> 4) & 0x03);
         off = 1;
-        ver = ((uint32_t)pkt[off] << 24) | ((uint32_t)pkt[off + 1] << 16)
-              | ((uint32_t)pkt[off + 2] << 8) | (uint32_t)pkt[off + 3];
+        ver = read_u32_be(pkt + off);
         if (ver != node->version)
             return 0;
         off += 4;
@@ -945,8 +955,7 @@ static int node_process_packet(struct quic_node *node,
         ct_len = pkt_len - off - 4;
     }
 
-    pn = ((uint64_t)pkt[off] << 24) | ((uint64_t)pkt[off + 1] << 16)
-         | ((uint64_t)pkt[off + 2] << 8) | (uint64_t)pkt[off + 3];
+    pn = (uint64_t)read_u32_be(pkt + off);
     off += 4;
 
     level = pkt_type_to_level(pkt_type);
@@ -957,9 +966,9 @@ static int node_process_packet(struct quic_node *node,
     while (foff < pt_len) {
         uint8_t ftype = pt[foff++];
 
-        if (ftype == 0x00) {
+        if (ftype == 0x00)
             continue; /* PADDING */
-        } else if (ftype == QUIC_FRAME_CRYPTO) {
+        if (ftype == QUIC_FRAME_CRYPTO) {
             uint64_t coff = 0, clen = 0;
             size_t c1 = 0, c2 = 0;
 
@@ -972,7 +981,8 @@ static int node_process_packet(struct quic_node *node,
             foff += c2;
             if (clen > pt_len - foff)
                 return 0;
-            if (!SSL_provide_quic_data(node->ssl, level, pt + foff, (size_t)clen))
+            if (!SSL_provide_quic_data(node->ssl, level, pt + foff,
+                                       (size_t)clen))
                 return 0;
             foff += (size_t)clen;
         } else if ((ftype & 0xf8) == QUIC_FRAME_STREAM) {
@@ -1082,7 +1092,7 @@ static int integ_add_handshake_data(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
     if (node == NULL)
         return 0;
 
-    /* Fragment large TLS flights (e.g. Certificate) into <= 900B CRYPTO frames */
+    /* Fragment large TLS flights (e.g. Certificate) into <= 900B frames */
     while (sent < len) {
         size_t chunk = (len - sent > 900) ? 900 : (len - sent);
         uint8_t frame[1024];
@@ -1109,7 +1119,8 @@ static int integ_flush_flight(SSL *ssl)
     return 1;
 }
 
-static int integ_send_alert(SSL *ssl, OSSL_ENCRYPTION_LEVEL level, uint8_t alert)
+static int integ_send_alert(SSL *ssl, OSSL_ENCRYPTION_LEVEL level,
+                            uint8_t alert)
 {
     struct quic_node *node = (struct quic_node *)SSL_get_app_data(ssl);
 
@@ -1131,7 +1142,7 @@ static const SSL_QUIC_METHOD integ_quic_method = {
     integ_send_alert
 };
 
-/* Gateway ALPN callback supporting both h3-29 and h3 depending on QUIC version */
+/* Gateway ALPN callback supporting both h3-29 and h3 per QUIC version */
 static int gateway_alpn_select_cb(SSL *ssl, const unsigned char **out,
                                   unsigned char *outlen,
                                   const unsigned char *in, unsigned int inlen,
@@ -1154,7 +1165,7 @@ static int gateway_alpn_select_cb(SSL *ssl, const unsigned char **out,
 
     if (SSL_select_next_proto((unsigned char **)out, outlen,
                               avail, avail_len, in, inlen)
-            != OPENSSL_NPN_NEGOTIATED)
+        != OPENSSL_NPN_NEGOTIATED)
         return SSL_TLSEXT_ERR_ALERT_FATAL;
 
     return SSL_TLSEXT_ERR_OK;
@@ -1237,7 +1248,8 @@ static int init_client_node(struct quic_node *cli, SSL_CTX *cctx,
         return 0;
 
     tp_len = build_transport_params(tp_buf, 0, cli->scid, NULL,
-                                    quic_ver == QUIC_VER_DRAFT29 ? 524288 : 1048576,
+                                    quic_ver == QUIC_VER_DRAFT29
+                                    ? 524288 : 1048576,
                                     100);
     if (!SSL_set_quic_transport_params(cli->ssl, tp_buf, tp_len))
         return 0;
@@ -1289,7 +1301,8 @@ static int accept_gateway_server_node(struct quic_node *srv, SSL_CTX *sctx,
      * QUIC draft-29 (0xff00001d) -> legacy codepoint 0xffa5 (use_legacy = 1)
      * QUIC v1 (0x00000001)       -> RFC 9000 codepoint 0x0039 (use_legacy = 0)
      */
-    SSL_set_quic_use_legacy_codepoint(srv->ssl, ver == QUIC_VER_DRAFT29 ? 1 : 0);
+    SSL_set_quic_use_legacy_codepoint(srv->ssl,
+                                      ver == QUIC_VER_DRAFT29 ? 1 : 0);
     SSL_set_accept_state(srv->ssl);
 
     if (!SSL_set_quic_early_data_context(srv->ssl,
@@ -1358,7 +1371,7 @@ static int test_dual_stack_concurrent_gateway(int idx)
             goto end;
     }
 
-    /* Event loop multiplexing UDP packets for both connections on one gateway */
+    /* Event loop multiplexing UDP packets for both connections on gateway */
     for (step = 0; step < 64; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
@@ -1390,10 +1403,11 @@ static int test_dual_stack_concurrent_gateway(int idx)
                     goto end;
                 if (!cli_done[i]) {
                     int r = SSL_do_handshake(cli[i].ssl);
+                    int err = (r == 1) ? 0 : SSL_get_error(cli[i].ssl, r);
 
                     if (r == 1)
                         cli_done[i] = 1;
-                    else if (SSL_get_error(cli[i].ssl, r) != SSL_ERROR_WANT_READ)
+                    else if (err != SSL_ERROR_WANT_READ)
                         goto end;
                 }
             }
@@ -1440,10 +1454,13 @@ static int test_dual_stack_concurrent_gateway(int idx)
     }
 
     /* Exchange 1-RTT AEAD-encrypted HTTP/3 STREAM requests & responses */
-    if (!TEST_true(node_send_stream_data(&cli[0], ssl_encryption_application, 0,
-                                         (const uint8_t *)req_29, strlen(req_29)))
-            || !TEST_true(node_send_stream_data(&cli[1], ssl_encryption_application, 0,
-                                                (const uint8_t *)req_v1, strlen(req_v1))))
+    if (!TEST_true(node_send_stream_data(&cli[0], ssl_encryption_application,
+                                         0, (const uint8_t *)req_29,
+                                         strlen(req_29)))
+            || !TEST_true(node_send_stream_data(&cli[1],
+                                                ssl_encryption_application,
+                                                0, (const uint8_t *)req_v1,
+                                                strlen(req_v1))))
         goto end;
 
     for (step = 0; step < 8; step++) {
@@ -1457,13 +1474,17 @@ static int test_dual_stack_concurrent_gateway(int idx)
     }
 
     if (!TEST_mem_eq(srv[0].app_rx, srv[0].app_rx_len, req_29, strlen(req_29))
-            || !TEST_mem_eq(srv[1].app_rx, srv[1].app_rx_len, req_v1, strlen(req_v1)))
+            || !TEST_mem_eq(srv[1].app_rx, srv[1].app_rx_len,
+                            req_v1, strlen(req_v1)))
         goto end;
 
-    if (!TEST_true(node_send_stream_data(&srv[0], ssl_encryption_application, 0,
-                                         (const uint8_t *)rsp_29, strlen(rsp_29)))
-            || !TEST_true(node_send_stream_data(&srv[1], ssl_encryption_application, 0,
-                                                (const uint8_t *)rsp_v1, strlen(rsp_v1))))
+    if (!TEST_true(node_send_stream_data(&srv[0], ssl_encryption_application,
+                                         0, (const uint8_t *)rsp_29,
+                                         strlen(rsp_29)))
+            || !TEST_true(node_send_stream_data(&srv[1],
+                                                ssl_encryption_application,
+                                                0, (const uint8_t *)rsp_v1,
+                                                strlen(rsp_v1))))
         goto end;
 
     for (step = 0; step < 8; step++) {
@@ -1478,7 +1499,8 @@ static int test_dual_stack_concurrent_gateway(int idx)
     }
 
     if (!TEST_mem_eq(cli[0].app_rx, cli[0].app_rx_len, rsp_29, strlen(rsp_29))
-            || !TEST_mem_eq(cli[1].app_rx, cli[1].app_rx_len, rsp_v1, strlen(rsp_v1)))
+            || !TEST_mem_eq(cli[1].app_rx, cli[1].app_rx_len,
+                            rsp_v1, strlen(rsp_v1)))
         goto end;
 
     testresult = 1;
@@ -1497,7 +1519,7 @@ end:
  * Integration Scenario 2 (idx=0 dgram_mem, idx=1 real 127.0.0.1 UDP sockets):
  * Wireless h3-29 client completes 1-RTT 0xffa5 handshake -> receives encrypted
  * NewSessionTicket -> reconnects sending 0-RTT AEAD-encrypted STREAM request
- * alongside ClientHello (0xffa5) -> gateway accepts 0-RTT and replies over 1-RTT.
+ * alongside ClientHello (0xffa5) -> gateway accepts 0-RTT and replies in 1-RTT.
  */
 static int test_h3_29_0rtt_resumption_flow(int idx)
 {
@@ -1508,7 +1530,7 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     SSL_SESSION *saved_sess = NULL;
     int srv_created = 0, cli_done = 0, srv_done = 0;
     int step;
-    static const char *early_req = "POST /api/0rtt-heartbeat HTTP/3 (h3-29 0-RTT)";
+    static const char *early_req = "POST /api/0rtt-heartbeat HTTP/3 (h3-29)";
 
     memset(&cli, 0, sizeof(cli));
     memset(&srv, 0, sizeof(srv));
@@ -1525,7 +1547,8 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
         goto end;
 
     /* Connection 1: Initial 1-RTT h3-29 handshake to obtain NewSessionTicket */
-    if (!TEST_true(init_client_node(&cli, cctx, &bus, 0, QUIC_VER_DRAFT29, 1, NULL)))
+    if (!TEST_true(init_client_node(&cli, cctx, &bus, 0,
+                                    QUIC_VER_DRAFT29, 1, NULL)))
         goto end;
 
     (void)SSL_do_handshake(cli.ssl);
@@ -1582,7 +1605,7 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     memset(&srv, 0, sizeof(srv));
     srv_created = cli_done = srv_done = 0;
 
-    /* Connection 2: Resumed h3-29 0-RTT connection with 0xffa5 + 0-RTT STREAM */
+    /* Connection 2: Resumed h3-29 0-RTT connection (0xffa5 + 0-RTT STREAM) */
     if (!TEST_true(init_client_node(&cli, cctx, &bus, 0, QUIC_VER_DRAFT29, 1,
                                     saved_sess)))
         goto end;
@@ -1590,7 +1613,8 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     if (!TEST_int_eq(SSL_connect(cli.ssl), -1)
             || !TEST_int_eq(SSL_quic_write_level(cli.ssl),
                             ssl_encryption_early_data)
-            || !TEST_true(node_send_stream_data(&cli, ssl_encryption_early_data, 0,
+            || !TEST_true(node_send_stream_data(&cli,
+                                                ssl_encryption_early_data, 0,
                                                 (const uint8_t *)early_req,
                                                 strlen(early_req))))
         goto end;
@@ -1608,7 +1632,7 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
                 srv_created = 1;
             }
             if (!srv_done) {
-                /* Process ClientHello first so server installs 0-RTT read key */
+                /* Process ClientHello first so server sets 0-RTT read key */
                 if (!TEST_true(node_process_packet(&srv, pkt, pkt_len)))
                     goto end;
                 if (SSL_accept(srv.ssl) == 1)
