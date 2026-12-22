@@ -76,6 +76,7 @@ static char *privkey = NULL;
 # define QUIC_AEAD_TAG_LEN       16
 # define QUIC_MAX_DATAGRAM       2048
 # define QUIC_QUEUE_CAP          32
+# define QUIC_MAX_STEPS          2000
 
 /* draft-ietf-quic-tls-29 Section 5.2 Initial salt */
 static const uint8_t quic_draft29_salt[20] = {
@@ -145,6 +146,7 @@ struct quic_node {
     struct quic_aead_secret rsec[OSSL_ENCRYPTION_LEVEL_NUM];
     struct quic_aead_secret wsec[OSSL_ENCRYPTION_LEVEL_NUM];
     uint64_t crypto_tx_off[OSSL_ENCRYPTION_LEVEL_NUM];
+    uint64_t rx_pkts[OSSL_ENCRYPTION_LEVEL_NUM];
     uint8_t app_rx[512];
     size_t app_rx_len;
     int got_0rtt_app;
@@ -614,11 +616,12 @@ static int bus_init(struct quic_dgram_bus *bus, int use_udp, int *skipped)
                 *skipped = 1;
                 return 1;
             }
-            for (tries = 0; tries < 10000; tries++) {
+            for (tries = 0; tries < 500; tries++) {
                 if (BIO_read(probe_rx, &pbyte, 1) == 1) {
                     drained = 1;
                     break;
                 }
+                OSSL_sleep(1);
             }
             BIO_free(probe_tx);
             BIO_free(probe_rx);
@@ -758,6 +761,22 @@ static int bus_recv_packet(struct quic_dgram_bus *bus, int for_server,
         bus->cli_head[slot] = (bus->cli_head[slot] + 1) % QUIC_QUEUE_CAP;
         return 1;
     }
+}
+
+/*
+ * On non-blocking loopback UDP sockets (e.g. macOS XNU lo0 under CI load),
+ * datagrams sent via sendto() may arrive asynchronously on the receiver's
+ * socket queue.  Yield 1 ms when an active UDP poll step sees no packets;
+ * in-memory queues are synchronous and stop immediately when drained.
+ */
+static int bus_wait_more(const struct quic_dgram_bus *bus, int got_pkt)
+{
+    if (got_pkt)
+        return 1;
+    if (!bus->use_udp)
+        return 0;
+    OSSL_sleep(1);
+    return 1;
 }
 
 /* --- QUIC Packet Assembly & Disassembly (Long & Short Headers + AEAD) --- */
@@ -962,6 +981,7 @@ static int node_process_packet(struct quic_node *node,
     if (!quic_aead_open(&node->rsec[level], pn, pkt, off,
                         pkt + off, ct_len, pt, &pt_len))
         return 0;
+    node->rx_pkts[level]++;
 
     while (foff < pt_len) {
         uint8_t ftype = pt[foff++];
@@ -1372,12 +1392,13 @@ static int test_dual_stack_concurrent_gateway(int idx)
     }
 
     /* Event loop multiplexing UDP packets for both connections on gateway */
-    for (step = 0; step < 64; step++) {
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
 
         while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!srv_created[slot]) {
                 if (!TEST_true(accept_gateway_server_node(&srv[slot], sctx,
                                                           &bus, slot,
@@ -1399,6 +1420,7 @@ static int test_dual_stack_concurrent_gateway(int idx)
 
         for (i = 0; i < 2; i++) {
             while (bus_recv_packet(&bus, 0, i, pkt, &pkt_len, &slot)) {
+                got_pkt = 1;
                 if (!TEST_true(node_process_packet(&cli[i], pkt, pkt_len)))
                     goto end;
                 if (!cli_done[i]) {
@@ -1414,6 +1436,8 @@ static int test_dual_stack_concurrent_gateway(int idx)
         }
 
         if (cli_done[0] && cli_done[1] && srv_done[0] && srv_done[1])
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
             break;
     }
 
@@ -1463,14 +1487,21 @@ static int test_dual_stack_concurrent_gateway(int idx)
                                                 strlen(req_v1))))
         goto end;
 
-    for (step = 0; step < 8; step++) {
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
 
-        while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot))
+        while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!TEST_true(node_process_packet(&srv[slot], pkt, pkt_len)))
                 goto end;
+        }
+        if (srv[0].app_rx_len >= strlen(req_29)
+                && srv[1].app_rx_len >= strlen(req_v1))
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
+            break;
     }
 
     if (!TEST_mem_eq(srv[0].app_rx, srv[0].app_rx_len, req_29, strlen(req_29))
@@ -1487,15 +1518,23 @@ static int test_dual_stack_concurrent_gateway(int idx)
                                                 strlen(rsp_v1))))
         goto end;
 
-    for (step = 0; step < 8; step++) {
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
 
-        for (i = 0; i < 2; i++)
-            while (bus_recv_packet(&bus, 0, i, pkt, &pkt_len, &slot))
+        for (i = 0; i < 2; i++) {
+            while (bus_recv_packet(&bus, 0, i, pkt, &pkt_len, &slot)) {
+                got_pkt = 1;
                 if (!TEST_true(node_process_packet(&cli[i], pkt, pkt_len)))
                     goto end;
+            }
+        }
+        if (cli[0].app_rx_len >= strlen(rsp_29)
+                && cli[1].app_rx_len >= strlen(rsp_v1))
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
+            break;
     }
 
     if (!TEST_mem_eq(cli[0].app_rx, cli[0].app_rx_len, rsp_29, strlen(rsp_29))
@@ -1555,12 +1594,13 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     if (!TEST_int_le(r, 0)
             || !TEST_int_eq(SSL_get_error(cli.ssl, r), SSL_ERROR_WANT_READ))
         goto end;
-    for (step = 0; step < 32 && (!cli_done || !srv_done); step++) {
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
 
         while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!srv_created) {
                 if (!TEST_true(accept_gateway_server_node(&srv, sctx, &bus, 0,
                                                           pkt, pkt_len, 0)))
@@ -1569,33 +1609,69 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
             }
             if (!TEST_true(node_process_packet(&srv, pkt, pkt_len)))
                 goto end;
-            if (!srv_done && SSL_do_handshake(srv.ssl) == 1)
-                srv_done = 1;
+            if (!srv_done) {
+                r = SSL_do_handshake(srv.ssl);
+                if (r == 1)
+                    srv_done = 1;
+                else if (SSL_get_error(srv.ssl, r) != SSL_ERROR_WANT_READ)
+                    goto end;
+            }
         }
         while (bus_recv_packet(&bus, 0, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!TEST_true(node_process_packet(&cli, pkt, pkt_len)))
                 goto end;
-            if (!cli_done && SSL_do_handshake(cli.ssl) == 1)
-                cli_done = 1;
+            if (!cli_done) {
+                r = SSL_do_handshake(cli.ssl);
+                if (r == 1)
+                    cli_done = 1;
+                else if (SSL_get_error(cli.ssl, r) != SSL_ERROR_WANT_READ)
+                    goto end;
+            }
         }
+        if (cli_done && srv_done)
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
+            break;
     }
     if (!TEST_true(cli_done && srv_done))
         goto end;
 
-    /* Drain post-handshake 1-RTT packets (NewSessionTicket) on client */
-    {
+    /*
+     * Wait for all post-handshake 1-RTT packets (NewSessionTicket) sent by
+     * the server to arrive on the client before snapshotting the session.
+     */
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
+        SSL_SESSION *cur_sess;
+        uint64_t srv_app_tx = srv.wsec[ssl_encryption_application].pn;
+        uint64_t cli_app_rx;
 
-        while (bus_recv_packet(&bus, 0, 0, pkt, &pkt_len, &slot))
+        while (bus_recv_packet(&bus, 0, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!TEST_true(node_process_packet(&cli, pkt, pkt_len)))
                 goto end;
+        }
+        if (!TEST_true(SSL_process_quic_post_handshake(cli.ssl)))
+            goto end;
+
+        cur_sess = SSL_get0_session(cli.ssl);
+        cli_app_rx = cli.rx_pkts[ssl_encryption_application];
+        if (srv_app_tx > 0 && cli_app_rx >= srv_app_tx
+                && cur_sess != NULL
+                && SSL_SESSION_has_ticket(cur_sess)
+                && SSL_SESSION_get_max_early_data(cur_sess) == 0xffffffffu)
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
+            break;
     }
-    if (!TEST_true(SSL_process_quic_post_handshake(cli.ssl)))
-        goto end;
     saved_sess = SSL_get1_session(cli.ssl);
-    if (!TEST_ptr(saved_sess))
+    if (!TEST_ptr(saved_sess)
+            || !TEST_true(SSL_SESSION_has_ticket(saved_sess))
+            || !TEST_uint_eq(SSL_SESSION_get_max_early_data(saved_sess),
+                             0xffffffffu))
         goto end;
 
     SSL_set_quiet_shutdown(cli.ssl, 1);
@@ -1607,6 +1683,15 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     memset(&cli, 0, sizeof(cli));
     memset(&srv, 0, sizeof(srv));
     srv_created = cli_done = srv_done = 0;
+
+    /* Use fresh transport sockets for the resumed 0-RTT connection */
+    bus_cleanup(&bus);
+    if (!TEST_true(bus_init(&bus, idx == 1, &skipped)))
+        goto end;
+    if (skipped) {
+        testresult = TEST_skip("UDP loopback sockets unavailable");
+        goto end;
+    }
 
     /* Connection 2: Resumed h3-29 0-RTT connection (0xffa5 + 0-RTT STREAM) */
     if (!TEST_true(init_client_node(&cli, cctx, &bus, 0, QUIC_VER_DRAFT29, 1,
@@ -1622,12 +1707,13 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
                                                 strlen(early_req))))
         goto end;
 
-    for (step = 0; step < 32 && (!cli_done || !srv_done); step++) {
+    for (step = 0; step < QUIC_MAX_STEPS; step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
-        int slot = 0;
+        int slot = 0, got_pkt = 0;
 
         while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!srv_created) {
                 if (!TEST_true(accept_gateway_server_node(&srv, sctx, &bus, 0,
                                                           pkt, pkt_len, 1)))
@@ -1638,19 +1724,32 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
                 /* Process ClientHello first so server sets 0-RTT read key */
                 if (!TEST_true(node_process_packet(&srv, pkt, pkt_len)))
                     goto end;
-                if (SSL_accept(srv.ssl) == 1)
+                r = SSL_accept(srv.ssl);
+                if (r == 1)
                     srv_done = 1;
+                else if (SSL_get_error(srv.ssl, r) != SSL_ERROR_WANT_READ)
+                    goto end;
             } else {
                 if (!TEST_true(node_process_packet(&srv, pkt, pkt_len)))
                     goto end;
             }
         }
         while (bus_recv_packet(&bus, 0, 0, pkt, &pkt_len, &slot)) {
+            got_pkt = 1;
             if (!TEST_true(node_process_packet(&cli, pkt, pkt_len)))
                 goto end;
-            if (!cli_done && SSL_do_handshake(cli.ssl) == 1)
-                cli_done = 1;
+            if (!cli_done) {
+                r = SSL_do_handshake(cli.ssl);
+                if (r == 1)
+                    cli_done = 1;
+                else if (SSL_get_error(cli.ssl, r) != SSL_ERROR_WANT_READ)
+                    goto end;
+            }
         }
+        if (cli_done && srv_done && srv.got_0rtt_app)
+            break;
+        if (!bus_wait_more(&bus, got_pkt))
+            break;
     }
 
     if (!TEST_true(cli_done && srv_done)
