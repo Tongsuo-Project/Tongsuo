@@ -1345,7 +1345,7 @@ static int test_dual_stack_concurrent_gateway(int idx)
         return 0;
     if (skipped) {
         bus_cleanup(&bus);
-        return TEST_skip("UDP loopback sockets unavailable in this environment");
+        return TEST_skip("UDP loopback sockets unavailable");
     }
 
     sctx = create_gateway_server_ctx();
@@ -1529,7 +1529,7 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
     struct quic_node cli, srv;
     SSL_SESSION *saved_sess = NULL;
     int srv_created = 0, cli_done = 0, srv_done = 0;
-    int step;
+    int step, r;
     static const char *early_req = "POST /api/0rtt-heartbeat HTTP/3 (h3-29)";
 
     memset(&cli, 0, sizeof(cli));
@@ -1538,7 +1538,7 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
         return 0;
     if (skipped) {
         bus_cleanup(&bus);
-        return TEST_skip("UDP loopback sockets unavailable in this environment");
+        return TEST_skip("UDP loopback sockets unavailable");
     }
 
     sctx = create_gateway_server_ctx();
@@ -1551,7 +1551,10 @@ static int test_h3_29_0rtt_resumption_flow(int idx)
                                     QUIC_VER_DRAFT29, 1, NULL)))
         goto end;
 
-    (void)SSL_do_handshake(cli.ssl);
+    r = SSL_do_handshake(cli.ssl);
+    if (!TEST_int_le(r, 0)
+            || !TEST_int_eq(SSL_get_error(cli.ssl, r), SSL_ERROR_WANT_READ))
+        goto end;
     for (step = 0; step < 32 && (!cli_done || !srv_done); step++) {
         uint8_t pkt[QUIC_MAX_DATAGRAM];
         size_t pkt_len = 0;
@@ -1687,7 +1690,7 @@ static int test_cross_version_mismatch_defense(int idx)
     int mismatched_legacy_ext = (idx == 0) ? 0 : 1;
     uint8_t pkt[QUIC_MAX_DATAGRAM];
     size_t pkt_len = 0;
-    int slot = 0;
+    int slot = 0, r;
 
     memset(&cli, 0, sizeof(cli));
     memset(&srv, 0, sizeof(srv));
@@ -1703,7 +1706,10 @@ static int test_cross_version_mismatch_defense(int idx)
                                     pkt_ver, mismatched_legacy_ext, NULL)))
         goto end;
 
-    (void)SSL_do_handshake(cli.ssl);
+    r = SSL_do_handshake(cli.ssl);
+    if (!TEST_int_le(r, 0)
+            || !TEST_int_eq(SSL_get_error(cli.ssl, r), SSL_ERROR_WANT_READ))
+        goto end;
 
     while (bus_recv_packet(&bus, 1, 0, pkt, &pkt_len, &slot)) {
         if (srv.ssl == NULL
