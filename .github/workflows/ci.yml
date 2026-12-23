@@ -437,3 +437,22 @@ jobs:
         run: make clean
       - name: check dirty
         run: test $(git status --porcelain | wc -l) -eq "0"
+
+  quic-h3-29-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Adjust ASLR for sanitizer
+        run: |
+          sudo cat /proc/sys/vm/mmap_rnd_bits
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: config
+        run: ./config --banner=Configured --strict-warnings --debug enable-asan enable-ubsan enable-fips enable-quic && perl configdata.pm --dump
+      - name: make
+        run: make -s -j4
+      - name: run quic h3-29 unit and integration tests
+        run: make test TESTS="test_quic_legacy_codepoint test_quic_h3_29_integration test_sslapi test_quicapi test_quicfaults" VERBOSE=1
+      - name: make clean
+        run: make clean
+      - name: check dirty
+        run: test $(git status --porcelain | wc -l) -eq "0"

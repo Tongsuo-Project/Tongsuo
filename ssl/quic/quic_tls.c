@@ -57,6 +57,12 @@ struct quic_tls_st {
 
     /* Set if we have consumed the local transport parameters yet. */
     unsigned int local_transport_params_consumed : 1;
+
+    /* Set if legacy draft-29 codepoint (0xffa5) is used instead of 0x39. */
+    unsigned int use_legacy_codepoint : 1;
+
+    /* Set if expected transport parameters have been received from peer. */
+    unsigned int got_peer_transport_params : 1;
 };
 
 struct ossl_record_layer_st {
@@ -594,6 +600,13 @@ static const OSSL_RECORD_METHOD quic_tls_record_method = {
     quic_free_buffers
 };
 
+static unsigned int expected_transport_params_ext(const QUIC_TLS *qtls)
+{
+    return (!qtls->args.ossl_quic && qtls->use_legacy_codepoint)
+        ? TLSEXT_TYPE_quic_transport_parameters_draft
+        : TLSEXT_TYPE_quic_transport_parameters;
+}
+
 static int add_transport_params_cb(SSL *s, unsigned int ext_type,
                                    unsigned int context,
                                    const unsigned char **out, size_t *outlen,
@@ -601,6 +614,12 @@ static int add_transport_params_cb(SSL *s, unsigned int ext_type,
                                    void *add_arg)
 {
     QUIC_TLS *qtls = add_arg;
+
+    if (ext_type != expected_transport_params_ext(qtls))
+        return 0;
+
+    if (!qtls->args.ossl_quic && qtls->local_transport_params == NULL)
+        return 0;
 
     *out = qtls->local_transport_params;
     *outlen = qtls->local_transport_params_len;
@@ -623,9 +642,16 @@ static int parse_transport_params_cb(SSL *s, unsigned int ext_type,
                                      int *al, void *parse_arg)
 {
     QUIC_TLS *qtls = parse_arg;
+    void *cb_arg = qtls->args.got_transport_params_cb_arg;
 
-    return qtls->args.got_transport_params_cb(in, inlen,
-                                              qtls->args.got_transport_params_cb_arg);
+    if (ext_type != expected_transport_params_ext(qtls))
+        return 1;
+
+    if (!qtls->args.got_transport_params_cb(in, inlen, cb_arg))
+        return 0;
+
+    qtls->got_peer_transport_params = 1;
+    return 1;
 }
 
 QUIC_TLS *ossl_quic_tls_new(const QUIC_TLS_ARGS *args)
@@ -711,6 +737,13 @@ int ossl_quic_tls_configure(QUIC_TLS *qtls)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(qtls->args.s);
     BIO *nullbio;
+    ENDPOINT role = qtls->args.ossl_quic
+        ? (qtls->args.is_server ? ENDPOINT_SERVER : ENDPOINT_CLIENT)
+        : ENDPOINT_BOTH;
+    unsigned int ext_ctx = SSL_EXT_TLS1_3_ONLY
+        | SSL_EXT_CLIENT_HELLO
+        | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS;
+    unsigned int draft_ext = TLSEXT_TYPE_quic_transport_parameters_draft;
 
     if (sc == NULL || !SSL_set_min_proto_version(qtls->args.s, TLS1_3_VERSION))
         return RAISE_INTERNAL_ERROR(qtls);
@@ -728,16 +761,20 @@ int ossl_quic_tls_configure(QUIC_TLS *qtls)
     SSL_clear_options(qtls->args.s, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
     ossl_ssl_set_custom_record_layer(sc, &quic_tls_record_method, qtls);
 
-    if (!ossl_tls_add_custom_ext_intern(NULL, &sc->cert->custext,
-                                        qtls->args.is_server ? ENDPOINT_SERVER
-                                                             : ENDPOINT_CLIENT,
+    if (!ossl_tls_add_custom_ext_intern(NULL, &sc->cert->custext, role,
                                         TLSEXT_TYPE_quic_transport_parameters,
-                                        SSL_EXT_TLS1_3_ONLY
-                                        | SSL_EXT_CLIENT_HELLO
-                                        | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS,
+                                        ext_ctx,
                                         add_transport_params_cb,
                                         free_transport_params_cb, qtls,
                                         parse_transport_params_cb, qtls))
+        return 0;
+
+    if (!qtls->args.ossl_quic
+        && !ossl_tls_add_custom_ext_intern(NULL, &sc->cert->custext, role,
+                                           draft_ext, ext_ctx,
+                                           add_transport_params_cb,
+                                           free_transport_params_cb, qtls,
+                                           parse_transport_params_cb, qtls))
         return 0;
 
     sc->s3.flags |= TLS1_FLAGS_QUIC;
@@ -863,6 +900,35 @@ void ossl_quic_tls_clear(QUIC_TLS *qtls)
     if (qtls == NULL)
         return;
     qtls->local_transport_params_consumed = 0;
+    qtls->got_peer_transport_params = 0;
+}
+
+void ossl_quic_tls_set_use_legacy_codepoint(QUIC_TLS *qtls, int use_legacy)
+{
+    if (qtls == NULL)
+        return;
+    qtls->use_legacy_codepoint = (use_legacy != 0);
+}
+
+int ossl_quic_tls_is_using_legacy_codepoint(const QUIC_TLS *qtls)
+{
+    if (qtls == NULL)
+        return 0;
+    return qtls->use_legacy_codepoint != 0;
+}
+
+void ossl_quic_tls_clear_peer_transport_params(QUIC_TLS *qtls)
+{
+    if (qtls == NULL)
+        return;
+    qtls->got_peer_transport_params = 0;
+}
+
+int ossl_quic_tls_got_peer_transport_params(const QUIC_TLS *qtls)
+{
+    if (qtls == NULL)
+        return 0;
+    return qtls->got_peer_transport_params != 0;
 }
 
 int ossl_quic_tls_set_transport_params(QUIC_TLS *qtls,

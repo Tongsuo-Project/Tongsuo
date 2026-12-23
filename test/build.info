@@ -68,7 +68,8 @@ IF[{- !$disabled{tests} -}]
           fips_version_test x509_test hpke_test pairwise_fail_test \
           nodefltctxtest evp_xof_test x509_load_cert_file_test bio_meth_test \
           x509_acert_test x509_req_test strtoultest bio_pw_callback_test \
-          ossl_rbtree_test
+          ossl_rbtree_test quic_legacy_codepoint_test \
+          quic_h3_29_integration_test
 
   IF[{- !$disabled{'rpk'} -}]
     PROGRAMS{noinst}=rpktest
@@ -578,6 +579,14 @@ IF[{- !$disabled{tests} -}]
   SOURCE[babasslapitest]=babasslapitest.c helpers/ssltestlib.c
   INCLUDE[babasslapitest]=../include ../apps/include ..
   DEPEND[babasslapitest]=../libcrypto.a ../libssl.a libtestutil.a
+
+  SOURCE[quic_legacy_codepoint_test]=quic_legacy_codepoint_test.c helpers/ssltestlib.c
+  INCLUDE[quic_legacy_codepoint_test]=../include ../apps/include ..
+  DEPEND[quic_legacy_codepoint_test]=../libcrypto.a ../libssl.a libtestutil.a
+
+  SOURCE[quic_h3_29_integration_test]=quic_h3_29_integration_test.c
+  INCLUDE[quic_h3_29_integration_test]=../include ../apps/include ..
+  DEPEND[quic_h3_29_integration_test]=../libcrypto ../libssl libtestutil.a
 
   SOURCE[defltfips_test]=defltfips_test.c
   INCLUDE[defltfips_test]=../include  ../apps/include

@@ -170,6 +170,9 @@ int SSL_set_quic_tls_cbs(SSL *s, const OSSL_DISPATCH *qtdis, void *arg)
     if (sc->qtls == NULL)
         return 0;
 
+    ossl_quic_tls_set_use_legacy_codepoint(sc->qtls,
+                                           sc->quic_use_legacy_codepoint);
+
     if (!ossl_quic_tls_configure(sc->qtls))
         return 0;
 
