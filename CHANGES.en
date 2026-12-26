@@ -7,6 +7,60 @@
 
  Changes between 8.3.3 and 8.3.4 [xx XXX xxxx]
 
+  *) Fix CVE-2026-84786
+
+  *) Fix CVE-2026-107493
+
+  *) Fix CVE-2026-107496
+
+  *) Fix CVE-2026-84782
+
+  *) Fix CVE-2026-77696
+
+  *) Fix CVE-2026-75806
+
+  *) Fix CVE-2026-54872
+
+  *) Fix CVE-2026-35189
+
+  *) Fix CVE-2026-63072
+
+  *) Fix CVE-2026-54874
+
+  *) Fix CVE-2026-45447
+
+  *) Fix CVE-2026-42766
+
+  *) Fix CVE-2026-34180
+
+  *) Fix CVE-2026-9076
+
+  *) Fix CVE-2026-7383
+
+  *) Fix CVE-2026-28390
+
+  *) Fix CVE-2026-28389
+
+  *) Fix CVE-2026-28388
+
+  *) Fix CVE-2026-28387
+
+  *) Fix CVE-2026-22796
+
+  *) Fix CVE-2026-22795
+
+  *) Fix CVE-2025-69421
+
+  *) Fix CVE-2025-69420
+
+  *) Fix CVE-2025-69419
+
+  *) Fix CVE-2025-69418
+
+  *) Fix CVE-2025-68160
+
+  *) Fix CVE-2025-9230
+
   *) Fix CVE-2024-13176 
 
   *) Alternative fix for CVE-2022-4304
