@@ -404,6 +404,13 @@ INCLUDE_MAIN___test_libtestutil_OLB = /INCLUDE=MAIN
     DEPEND[dtls_mtu_test]=../libcrypto ../libssl libtestutil.a
   ENDIF
 
+  IF[{- !$disabled{"dtls1_2"} -}]
+    PROGRAMS_NO_INST=dtls_buffer_mem_test
+    SOURCE[dtls_buffer_mem_test]=dtls_buffer_mem_test.c
+    INCLUDE[dtls_buffer_mem_test]=../include
+    DEPEND[dtls_buffer_mem_test]=../libcrypto ../libssl
+  ENDIF
+
   IF[{- !$disabled{shared} -}]
     PROGRAMS_NO_INST=shlibloadtest
     SOURCE[shlibloadtest]=shlibloadtest.c

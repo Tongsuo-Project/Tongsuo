@@ -1080,6 +1080,15 @@ int tls1_enc(SSL *s, SSL3_RECORD *recs, size_t n_recs, int sending)
                 pad = EVP_CIPHER_CTX_ctrl(ds, EVP_CTRL_AEAD_TLS1_AAD,
                                           EVP_AEAD_TLS1_AAD_LEN, buf[ctr]);
                 if (pad <= 0) {
+                    /*
+                     * When decrypting, the cipher rejects the AAD only if the
+                     * record is shorter than the mandatory AEAD overhead
+                     * (explicit IV and tag): the record is publicly invalid.
+                     * Leave alert handling to the caller so TLS reports
+                     * bad_record_mac and DTLS silently discards the record.
+                     */
+                    if (!sending)
+                        return 0;
                     SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_F_TLS1_ENC,
                              ERR_R_INTERNAL_ERROR);
                     return -1;
@@ -1820,8 +1829,11 @@ int dtls1_process_record(SSL *s, DTLS1_BITMAP *bitmap)
      *                         after use :-).
      */
 
-    /* we have pulled in a full packet so zero things */
-    RECORD_LAYER_reset_packet_length(&s->rlayer);
+    /*
+     * Leave s->rlayer.packet_length alone: ssl3_read_n() starts each new record
+     * by resetting it, and it must still describe this record's on-wire bytes
+     * for dtls1_buffer_record() should this record end up being buffered.
+     */
 
     /* Mark receipt of record. */
     dtls1_record_bitmap_update(s, bitmap);
@@ -2027,7 +2039,7 @@ int dtls1_get_record(SSL *s)
         if ((SSL_in_init(s) || ossl_statem_get_in_handshake(s))) {
             if (dtls1_buffer_record (s,
                     &(DTLS_RECORD_LAYER_get_unprocessed_rcds(&s->rlayer)),
-                    rr->seq_num) < 0) {
+                    rr->seq_num, DTLS1_MAX_UNPROCESSED_RECORDS) < 0) {
                 /* SSLfatal() already called */
                 return -1;
             }
@@ -2070,7 +2082,8 @@ int dtls_buffer_listen_record(SSL *s, size_t len, unsigned char *seq, size_t off
     rr->data = s->rlayer.packet + DTLS1_RT_HEADER_LENGTH;
 
     if (dtls1_buffer_record(s, &(s->rlayer.d->processed_rcds),
-                            SSL3_RECORD_get_seq_num(s->rlayer.rrec)) <= 0) {
+                            SSL3_RECORD_get_seq_num(s->rlayer.rrec),
+                            DTLS1_MAX_BUFFERED_RECORDS) <= 0) {
         /* SSLfatal() already called */
         return 0;
     }
