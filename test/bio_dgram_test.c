@@ -452,6 +452,103 @@ static int test_bio_dgram(int idx)
                                bio_dgram_cases[idx].local);
 }
 
+/*
+ * Fill the stack below the caller with a pattern, so that stack data which a
+ * function it calls next fails to initialize does not happen to hold the
+ * expected bytes.  It is called through a volatile pointer so that it is not
+ * inlined.
+ */
+static void scribble_stack(void)
+{
+    volatile unsigned char buf[4096];
+    size_t i;
+
+    for (i = 0; i < sizeof(buf); i++)
+        buf[i] = 0xa5;
+}
+
+static void (*volatile scribble_stack_fn)(void) = scribble_stack;
+
+/*
+ * BIO_dgram_detect_peer_addr() on a BIO whose peer is not set must return
+ * the address that its socket was connected to.  Before the fix for
+ * CVE-2026-88822, the part of an IPv6 address past the size of a struct
+ * sockaddr was uninitialized stack data.
+ */
+static const int detect_peer_families[] = {
+    AF_INET,
+#if OPENSSL_USE_IPV6
+    AF_INET6,
+#endif
+};
+
+static int test_bio_dgram_detect_peer(int idx)
+{
+    int testresult = 0, af = detect_peer_families[idx];
+    BIO *b1 = NULL;
+    int fd1 = -1, fd2 = -1;
+    BIO_ADDR *addr1 = NULL, *addr2 = NULL, *peer = NULL;
+    struct in_addr ina;
+#if OPENSSL_USE_IPV6
+    struct in6_addr ina6;
+#endif
+    void *pina = &ina;
+    size_t inal = sizeof(ina);
+    union BIO_sock_info_u info2 = {0};
+
+    ina.s_addr = htonl(0x7f000001UL);
+#if OPENSSL_USE_IPV6
+    if (af == AF_INET6) {
+        memset(&ina6, 0, sizeof(ina6));
+        ina6.s6_addr[15] = 1;
+        pina = &ina6;
+        inal = sizeof(ina6);
+    }
+#endif
+
+    if (!TEST_ptr(addr1 = BIO_ADDR_new())
+        || !TEST_ptr(addr2 = BIO_ADDR_new())
+        || !TEST_ptr(peer = BIO_ADDR_new())
+        || !TEST_int_eq(BIO_ADDR_rawmake(addr1, af, pina, inal, 0), 1)
+        || !TEST_int_eq(BIO_ADDR_rawmake(addr2, af, pina, inal, 0), 1)
+        || !TEST_int_ge(fd1 = BIO_socket(af, SOCK_DGRAM, IPPROTO_UDP, 0), 0)
+        || !TEST_int_ge(fd2 = BIO_socket(af, SOCK_DGRAM, IPPROTO_UDP, 0), 0))
+        goto err;
+
+    if (BIO_bind(fd1, addr1, 0) <= 0
+        || BIO_bind(fd2, addr2, 0) <= 0) {
+        testresult = TEST_skip("BIO_bind() failed - assuming it's an unavailable address family");
+        goto err;
+    }
+
+    /*
+     * Connect the socket after it is given to the BIO, so that the BIO has
+     * no peer and has to ask the socket for it.
+     */
+    info2.addr = addr2;
+    if (!TEST_int_gt(BIO_sock_info(fd2, BIO_SOCK_INFO_ADDRESS, &info2), 0)
+        || !TEST_ptr(b1 = BIO_new_dgram(fd1, BIO_NOCLOSE))
+        || !TEST_int_gt(BIO_connect(fd1, addr2, 0), 0))
+        goto err;
+
+    scribble_stack_fn();
+    if (!TEST_int_gt(BIO_dgram_detect_peer_addr(b1, peer), 0)
+        || !compare_addr(peer, addr2))
+        goto err;
+
+    testresult = 1;
+err:
+    BIO_free(b1);
+    BIO_ADDR_free(addr1);
+    BIO_ADDR_free(addr2);
+    BIO_ADDR_free(peer);
+    if (fd1 >= 0)
+        BIO_closesocket(fd1);
+    if (fd2 >= 0)
+        BIO_closesocket(fd2);
+    return testresult;
+}
+
 # if !defined(OPENSSL_NO_CHACHA)
 static int random_data(const uint32_t *key, uint8_t *data, size_t data_len, size_t offset)
 {
@@ -785,6 +882,7 @@ int setup_tests(void)
 
 #if !defined(OPENSSL_NO_DGRAM) && !defined(OPENSSL_NO_SOCK)
     ADD_ALL_TESTS(test_bio_dgram, OSSL_NELEM(bio_dgram_cases));
+    ADD_ALL_TESTS(test_bio_dgram_detect_peer, OSSL_NELEM(detect_peer_families));
 # if !defined(OPENSSL_NO_CHACHA)
     ADD_ALL_TESTS(test_bio_dgram_pair, 3);
 # endif
