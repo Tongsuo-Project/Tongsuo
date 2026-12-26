@@ -936,6 +936,9 @@ int PEM_read_bio_ex(BIO *bp, char **name_out, char **header,
         goto end;
     }
     len += taillen;
+    /* Nonempty Base64 input can still decode to an empty payload. */
+    if (len == 0)
+        goto end;
     buf_mem->length = len;
 
     headerlen = BIO_get_mem_data(headerB, NULL);
