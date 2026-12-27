@@ -14,11 +14,11 @@ jobs:
     env:
       MYSQL_ARG: "--mysql-host=${{ secrets.MYSQL_HOST }} --mysql-user=${{ secrets.MYSQL_USER }} --mysql-password=${{ secrets.MYSQL_PASSWORD }} --mysql-db=${{ secrets.MYSQL_DB }}"
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.head_ref }}
       - name: fetch all branch
-        uses: nick-fields/retry@v2
+        uses: nick-fields/retry@v4
         with:
           timeout_seconds: 30
           max_attempts: 60
@@ -139,7 +139,7 @@ jobs:
               commit -a -m "Benchmark automated testing." \
               --author="${{ github.actor }} <${{ github.actor }}@users.noreply.github.com>"
       - name: push speed test result
-        uses: nick-fields/retry@v2
+        uses: nick-fields/retry@v4
         with:
           timeout_seconds: 30
           max_attempts: 60
