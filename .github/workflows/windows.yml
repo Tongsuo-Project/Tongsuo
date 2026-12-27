@@ -17,7 +17,7 @@ jobs:
           config: VC-WIN32 --strict-warnings
     runs-on: ${{matrix.os}}
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - uses: ilammy/msvc-dev-cmd@v1
       with:
         arch: ${{ matrix.platform.arch }}
@@ -40,7 +40,7 @@ jobs:
       run: nmake test VERBOSE_FAILURE=yes TESTS=-test_fuzz*
     - name: install
       # Run on 64 bit only as 32 bit is slow enough already
-      if: $${{ matrix.platform.arch == 'win64' }}
+      if: ${{ matrix.platform.arch == 'win64' }}
       run: |
         mkdir _dest
         nmake install DESTDIR=_dest
@@ -52,7 +52,7 @@ jobs:
         - windows-2022
     runs-on: ${{matrix.os}}
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - uses: ilammy/msvc-dev-cmd@v1
     - uses: shogo82148/actions-setup-perl@v1
     - name: prepare the build directory
@@ -75,7 +75,7 @@ jobs:
         - windows-2022
     runs-on: ${{matrix.os}}
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - uses: ilammy/msvc-dev-cmd@v1
     - uses: shogo82148/actions-setup-perl@v1
     - name: prepare the build directory
@@ -103,7 +103,7 @@ jobs:
             config: VC-WIN32 --strict-warnings
     runs-on: ${{matrix.os}}
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v6
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.platform.arch }}
@@ -126,7 +126,7 @@ jobs:
         run: nmake test VERBOSE_FAILURE=yes TESTS=-test_fuzz*
       - name: install
         # Run on 64 bit only as 32 bit is slow enough already
-        if: $${{ matrix.platform.arch == 'win64' }}
+        if: ${{ matrix.platform.arch == 'win64' }}
         run: |
           mkdir _dest
           nmake install DESTDIR=_dest

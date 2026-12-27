@@ -24,7 +24,7 @@ jobs:
         ]
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - name: config
       run: |
         CC=${{ matrix.zoo.cc }} ./config -Wall -Werror --strict-warnings enable-ntls
@@ -44,7 +44,7 @@ jobs:
         ]
     runs-on: ${{ matrix.os }}
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - uses: ilammy/msvc-dev-cmd@v1
     - uses: ilammy/setup-nasm@v1
     - uses: shogo82148/actions-setup-perl@v1
