@@ -953,6 +953,14 @@ ENGINE *load_dasync(void)
 #if !defined(OPENSSL_NO_TLS1_2) && !defined(OPENSSL_NO_DYNAMIC_ENGINE)
     ENGINE *e;
 
+    /*
+     * ENGINE_by_id() loads dasync through the built-in "dynamic" engine,
+     * which only the configuration loading of the first SSL_CTX_new() loads
+     * otherwise: a test that calls this before creating any SSL_CTX, and
+     * runs first, would not find dasync.
+     */
+    ENGINE_load_builtin_engines();
+
     if (!TEST_ptr(e = ENGINE_by_id("dasync")))
         return NULL;
 

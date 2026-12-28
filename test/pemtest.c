@@ -11,6 +11,7 @@
 #include <openssl/bio.h>
 #include <openssl/pem.h>
 
+#include "../e_os.h"
 #include "testutil.h"
 #include "internal/nelem.h"
 
@@ -83,7 +84,7 @@ static int test_invalid(void)
     return 1;
 }
 
-static int test_empty_payload(void)
+static int check_empty_payload(unsigned int flags)
 {
     BIO *b;
     static char *emptypay =
@@ -100,22 +101,42 @@ static int test_empty_payload(void)
         return 0;
 
     /* Expected to fail because the payload is empty */
-    if (!TEST_false(PEM_read_bio_ex(b, &name, &header, &data, &len, 0)))
+    if (!TEST_false(PEM_read_bio_ex(b, &name, &header, &data, &len, flags)))
         goto err;
 
     ret = 1;
  err:
-    OPENSSL_free(name);
-    OPENSSL_free(header);
-    OPENSSL_free(data);
+    OPENSSL_secure_free(name);
+    OPENSSL_secure_free(header);
+    OPENSSL_secure_free(data);
     BIO_free(b);
     return ret;
 }
+
+static int test_empty_payload(void)
+{
+    return check_empty_payload(0);
+}
+
+#ifdef OPENSSL_SECURE_MEMORY
+static int test_empty_payload_secure(void)
+{
+    int ret;
+
+    if (!TEST_true(CRYPTO_secure_malloc_init(65536, 32)))
+        return 0;
+    ret = check_empty_payload(PEM_FLAG_SECURE);
+    return TEST_true(CRYPTO_secure_malloc_done()) && ret;
+}
+#endif
 
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_b64, OSSL_NELEM(b64_pem_data));
     ADD_TEST(test_invalid);
     ADD_TEST(test_empty_payload);
+#ifdef OPENSSL_SECURE_MEMORY
+    ADD_TEST(test_empty_payload_secure);
+#endif
     return 1;
 }
