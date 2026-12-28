@@ -515,3 +515,31 @@ our @tests = (
         },
     },
 );
+
+# Offer a common SM2 group, but no signature scheme usable in strict mode.
+foreach my $suite (qw(TLS_SM4_GCM_SM3 TLS_SM4_CCM_SM3)) {
+    push @tests, {
+        name => "strict $suite server has no shared signature algorithm",
+        server => {
+            "MinProtocol" => "TLSv1.3",
+            "MaxProtocol" => "TLSv1.3",
+            "Ciphersuites" => $suite,
+            "Certificate" => test_pem("sm2-first-crt.pem"),
+            "PrivateKey" => test_pem("sm2-first-key.pem"),
+            "Enable_sm_tls13_strict" => "on",
+        },
+        client => {
+            "MinProtocol" => "TLSv1.3",
+            "MaxProtocol" => "TLSv1.3",
+            "Ciphersuites" => $suite,
+            "Curves" => "curveSM2",
+            "SignatureAlgorithms" => "ecdsa_secp256r1_sha256",
+            "VerifyCAFile" => test_pem("sm2-root-cert.pem"),
+            "Enable_sm_tls13_strict" => "off",
+        },
+        test => {
+            "ExpectedResult" => "ServerFail",
+            "ExpectedServerAlert" => "HandshakeFailure",
+        },
+    };
+}
