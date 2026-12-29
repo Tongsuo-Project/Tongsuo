@@ -9,6 +9,12 @@ name: Compiler Zoo CI
 
 on: [pull_request, push]
 
+# Pushing to a pull request cancels its runs that are still in progress;
+# runs of other events get a group of their own and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   compiler:
     strategy:
