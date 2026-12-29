@@ -2073,7 +2073,9 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
 
             if (s->s3.tmp.peer_sigalgslen > 0
                 && idx >= s->s3.tmp.peer_sigalgslen) {
-                SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_VALUE);
+                /* RFC 8446 section 4.1.1: no common signature algorithm. */
+                SSLfatal(s, SSL_AD_HANDSHAKE_FAILURE,
+                         SSL_R_NO_SHARED_SIGNATURE_ALGORITHMS);
                 goto err;
             }
 
