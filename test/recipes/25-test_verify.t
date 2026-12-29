@@ -30,7 +30,7 @@ sub verify {
     run(app([@args]));
 }
 
-plan tests => 208;
+plan tests => 212;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -613,6 +613,36 @@ run(app(["openssl", "verify",
          stderr => $cve_28388_stderr));
 ok(grep(/CRL is not yet valid/, do { open my $fh, '<', $cve_28388_stderr; <$fh> }),
    "CVE-2026-28388");
+
+# Relative CRL distribution point names (nameRelativeToCRLIssuer) are
+# compared with the issuing distribution point of the CRL when the CRL is
+# matched, at most 16 of them per certificate.
+sub verify_relative_crldp {
+    my ($cert, $crl) = @_;
+    my $stderr = "relative-crldp-$cert-$crl.err";
+
+    run(app(["openssl", "verify", "-attime", "1800000000", "-crl_check",
+             "-trusted", srctop_file(@certspath, "root-cert.pem"),
+             "-untrusted", srctop_file(@certspath, "ca-cert.pem"),
+             "-CRLfile", srctop_file(@certspath, "relative-crldp-$crl.pem"),
+             srctop_file(@certspath, "relative-crldp-$cert.pem")],
+            stderr => $stderr));
+    open my $fh, '<', $stderr;
+    return join("", <$fh>);
+}
+
+like(verify_relative_crldp("ee1", "crl1"),
+     qr/error 23 at 0 depth lookup: certificate revoked/,
+     "relative CRL distribution point matches the CRL");
+like(verify_relative_crldp("ee1", "crl2"),
+     qr/error 44 at 0 depth lookup: different CRL scope/,
+     "relative CRL distribution point does not match the CRL");
+like(verify_relative_crldp("ee16", "crl1"),
+     qr/error 23 at 0 depth lookup: certificate revoked/,
+     "16 relative CRL distribution points");
+like(verify_relative_crldp("ee17", "crl1"),
+     qr/error 1 at 0 depth lookup: unspecified certificate verification error/,
+     "more than 16 relative CRL distribution points are rejected");
 
 # CAstore option
 my $rootcertname = "root-cert";

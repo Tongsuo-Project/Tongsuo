@@ -366,6 +366,112 @@ static int test_purpose_any(void)
     return do_test_purpose(X509_PURPOSE_ANY, 1);
 }
 
+static X509_CRL *get_crl_result = NULL;
+
+static int get_crl_fn(X509_STORE_CTX *ctx, X509_CRL **crl, X509 *x)
+{
+    if (!X509_CRL_up_ref(get_crl_result))
+        return 0;
+    *crl = get_crl_result;
+    return 1;
+}
+
+static X509_CRL *load_crl_from_file(const char *file)
+{
+    BIO *bio = BIO_new_file(file, "r");
+    X509_CRL *crl = NULL;
+
+    if (TEST_ptr(bio))
+        crl = PEM_read_bio_X509_CRL(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    return crl;
+}
+
+/*
+ * X509_verify_cert() matches the CRL that a get_crl callback returns against
+ * the relative CRL distribution points of the certificate, as it does for the
+ * CRLs that it looks up itself, and rejects a certificate with more than 16
+ * of them in the same way. The files are those of the relative-crldp cases of
+ * 25-test_verify.t: the last distribution point of both certificates is in
+ * the scope of the CRL, which revokes them.
+ */
+static const struct {
+    const char *cert;
+    int error;
+} get_crl_relative_dp_tests[] = {
+    { "relative-crldp-ee16.pem", X509_V_ERR_CERT_REVOKED },
+    { "relative-crldp-ee17.pem", X509_V_ERR_UNSPECIFIED },
+};
+
+static int test_get_crl_relative_dps(int idx)
+{
+    char *root_file = NULL, *ee_file = NULL, *crl_file = NULL;
+    X509 *root = NULL, *ca = NULL, *ee = NULL;
+    X509_STORE *store = X509_STORE_new();
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    STACK_OF(X509) *untrusted = sk_X509_new_null();
+    int error = get_crl_relative_dp_tests[idx].error;
+    unsigned long err;
+    const char *errstr = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(store)
+            || !TEST_ptr(ctx)
+            || !TEST_ptr(untrusted)
+            || !TEST_ptr(root_file = test_mk_file_path(certs_dir,
+                                                       "root-cert.pem"))
+            || !TEST_ptr(ee_file = test_mk_file_path(certs_dir,
+                             get_crl_relative_dp_tests[idx].cert))
+            || !TEST_ptr(crl_file = test_mk_file_path(certs_dir,
+                             "relative-crldp-crl1.pem"))
+            || !TEST_ptr(root = load_cert_from_file(root_file))
+            || !TEST_ptr(ca = load_cert_from_file(ca_cert))
+            || !TEST_ptr(ee = load_cert_from_file(ee_file))
+            || !TEST_ptr(get_crl_result = load_crl_from_file(crl_file)))
+        goto err;
+
+    if (!TEST_true(X509_STORE_add_cert(store, root))
+            || !TEST_true(sk_X509_push(untrusted, ca)))
+        goto err;
+    ca = NULL;
+
+    X509_STORE_set_get_crl(store, get_crl_fn);
+    if (!TEST_true(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK))
+            || !TEST_true(X509_STORE_CTX_init(ctx, store, ee, untrusted)))
+        goto err;
+    /* The -attime of 25-test_verify.t */
+    X509_VERIFY_PARAM_set_time(X509_STORE_CTX_get0_param(ctx), 1800000000);
+
+    ERR_clear_error();
+    if (!TEST_int_eq(X509_verify_cert(ctx), 0)
+            || !TEST_int_eq(X509_STORE_CTX_get_error(ctx), error))
+        goto err;
+
+    if (error == X509_V_ERR_UNSPECIFIED) {
+        err = ERR_peek_error_data(&errstr, NULL);
+        if (!TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_X509)
+                || !TEST_int_eq(ERR_GET_REASON(err), X509_R_INVALID_DISTPOINT)
+                || !TEST_str_eq(errstr,
+                                "Too many relative dist points in certificate"))
+            goto err;
+    }
+
+    testresult = 1;
+ err:
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    OSSL_STACK_OF_X509_free(untrusted);
+    X509_free(root);
+    X509_free(ca);
+    X509_free(ee);
+    X509_CRL_free(get_crl_result);
+    get_crl_result = NULL;
+    OPENSSL_free(root_file);
+    OPENSSL_free(ee_file);
+    OPENSSL_free(crl_file);
+    return testresult;
+}
+
 OPT_TEST_DECLARE_USAGE("certs-dir\n")
 
 int setup_tests(void)
@@ -402,6 +508,8 @@ int setup_tests(void)
     ADD_TEST(test_purpose_ssl_client);
     ADD_TEST(test_purpose_ssl_server);
     ADD_TEST(test_purpose_any);
+    ADD_ALL_TESTS(test_get_crl_relative_dps,
+                  OSSL_NELEM(get_crl_relative_dp_tests));
     return 1;
  err:
     cleanup_tests();
