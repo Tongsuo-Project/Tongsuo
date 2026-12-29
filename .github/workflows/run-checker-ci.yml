@@ -49,7 +49,34 @@ jobs:
       run: CC=clang ./config --banner=Configured --strict-warnings ${{ matrix.opt }}
     - name: config dump
       run: ./configdata.pm --dump
+    # Every run starts from the newest compiler cache that a push to master
+    # saved for its option set. Only pushes to master save one: a pull
+    # request's cache could only be read by that pull request.
+    - name: install ccache
+      run: |
+        sudo apt-get update
+        sudo apt-get -yq --no-install-suggests --no-install-recommends install ccache
+        echo /usr/lib/ccache >> "$GITHUB_PATH"
+        echo "CCACHE_DIR=$HOME/.cache/ccache" >> "$GITHUB_ENV"
+    - name: restore the compiler cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-run-checker-${{ matrix.opt }}-${{ github.sha }}
+        restore-keys: ccache-run-checker-${{ matrix.opt }}-
     - name: make
       run: make -s -j4
+    - name: ccache statistics
+      run: |
+        ccache -s
+        # Keep only what this build used, and start the next run's counts at 0.
+        ccache --evict-older-than 3600s
+        ccache -z
+    - name: save the compiler cache
+      if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ccache
+        key: ccache-run-checker-${{ matrix.opt }}-${{ github.sha }}
     - name: make test
       run: make test HARNESS_JOBS=${HARNESS_JOBS:-4}
