@@ -157,7 +157,7 @@ jobs:
         sudo ln -s \
             /usr/bin/${{ matrix.platform.arch }}-g++-${{ matrix.platform.version }} \
             /usr/bin/${{ matrix.platform.arch }}-g++
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
 
     - name: config with FIPS
       if: matrix.platform.fips != 'no'
